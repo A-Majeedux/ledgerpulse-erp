@@ -1576,3 +1576,36 @@ vendor credit note against a draft bill, so every document screen has something 
 
 Suite: **392 passed** (104 subtests). Live, all 200 with the grid and the rail: invoice 32, bill 28, receipt 5,
 payment 2, batch 1, credit note CN/2026/00001, vendor credit note 1, journal entries 25 (posted) and 7 (draft).
+
+## 40. A database that can be built from nothing (Round 24)
+
+The demo had always grown inside a database that already existed. Starting from an empty one showed that it
+could not: the program could not create its own tables on a fresh server, and a company made through the form
+came out with no chart of accounts, so nothing could be posted to it.
+
+Three things were wrong, and all three are fixed at the root:
+
+* **The tables were created in an order that could not work.** Every table carries an `organization_id`, but
+  `organizations` was created *after* `auth`, which references it. On an empty database the first start died on
+  `relation "organizations" does not exist`. The organization schema now runs first, and a brand-new database
+  reaches all forty tables in one go.
+* **The default roles were seeded with `ON CONFLICT (name)`, and there is no such constraint** - roles belong to
+  an organization, so two companies may both have an "Accountant". The seed is written as an idempotent
+  `INSERT ... WHERE NOT EXISTS` now, which needs no index and works on any database.
+* **A new company had no accounts.** The starter chart was only ever created for companies that already existed
+  at the moment the schema ran. `accounting.schema.seed_default_accounts(cursor, organization_id)` holds the
+  starter set (cash, bank, debtors, creditors, capital, sales, cost of goods, expenses) and is called when a
+  company is created - so a new company can post its first invoice immediately.
+
+`scripts/seed_demo.py` builds the demo company from an empty database: the platform administrator, one company
+(Noor Agri Traders (Pvt) Ltd) with its NTN and STRN, six customers and three vendors with their tax numbers and
+phone numbers, three products on the shelf, the sales tax rate, opening stock, two posted invoices and a draft,
+a posted vendor bill, a customer receipt matched to an invoice, a vendor payment matched to the bill, a batch
+payment and a vendor credit note - every document written through the application's own forms, so the journals,
+stock movements, numbering and audit trail are the ones the program makes. It is additive: run it twice and the
+second run says there is nothing to do.
+
+The demo login is now the *company's* administrator (`demo@zyro.local`), not the platform one, so signing in
+lands in the company's books instead of the head office that owns the platform.
+
+Suite: **392 passed** (104 subtests) on a database built from scratch.

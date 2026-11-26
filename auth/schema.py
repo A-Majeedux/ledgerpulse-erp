@@ -141,12 +141,16 @@ def ensure_schema(cursor):
         ("Accountant", "Create, edit, post financial documents and view reports"),
         ("Viewer", "Read-only access to records and reports"),
     ]
+    # Seeded idempotently without ON CONFLICT: roles belong to an organization,
+    # so there is no unique constraint on the name to conflict on - and asking
+    # for one here is what used to break the very first boot on an empty
+    # database.
     for r_name, r_desc in default_roles:
         cursor.execute("""
             INSERT INTO roles (name, description)
-            VALUES (%s, %s)
-            ON CONFLICT (name) DO NOTHING
-        """, (r_name, r_desc))
+            SELECT %s, %s
+            WHERE NOT EXISTS (SELECT 1 FROM roles WHERE name = %s)
+        """, (r_name, r_desc, r_name))
 
     default_permissions = [
         ("accounting.view", "View Chart of Accounts & Journals", "accounting"),

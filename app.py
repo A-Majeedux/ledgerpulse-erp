@@ -112,9 +112,12 @@ app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = os.getenv("FLASK_ENV") == "production"
 
 # --- 1. Make sure every table exists in dependency order ---
+# Organizations first: every other schema carries an organization_id that
+# points at it, so on a brand-new database the tables must exist before the
+# ones that reference them are created.
 ensure_all_schemas([
-    auth_schema,
     organizations_schema,
+    auth_schema,
     accounting_schema,
     wht_schema,
     vendors_schema,

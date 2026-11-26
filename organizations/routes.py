@@ -124,6 +124,11 @@ def new_organization():
         ))
         new_id = cursor.fetchone()[0]
 
+        # A company with no chart of accounts cannot record anything: give it
+        # the starter set as it is created, so its first invoice can be posted.
+        from accounting.schema import seed_default_accounts
+        seed_default_accounts(cursor, new_id)
+
         logo_path = _save_logo(request.files.get("logo"), new_id)
         if logo_path:
             cursor.execute("UPDATE organizations SET logo_path = %s WHERE organization_id = %s", (logo_path, new_id))

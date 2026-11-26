@@ -11,6 +11,44 @@ segments exist.
 ACCOUNT_TYPES = ["Asset", "Liability", "Equity", "Revenue", "Expense"]
 
 
+#: The accounts a company can record something against on its first day: cash,
+#: the bank, its debtors and creditors, its capital, its sales, its cost of
+#: goods and its expenses. A company may add, rename or remove any of them.
+STARTER_ACCOUNTS = [
+    ("1000", "Cash in Hand", "Asset"),
+    ("1010", "Bank Account", "Asset"),
+    ("1100", "Trade Receivables", "Asset"),
+    ("2000", "Trade Creditors", "Liability"),
+    ("3000", "Owner's Equity", "Equity"),
+    ("3100", "Retained Earnings", "Equity"),
+    ("4000", "Sales Revenue", "Revenue"),
+    ("5000", "Cost of Goods Sold", "Expense"),
+    ("6000", "General Expenses", "Expense"),
+]
+
+
+def seed_default_accounts(cursor, organization_id):
+    """Give one company its starter chart, unless it already has accounts.
+
+    Called when the company is created, and again at every start for companies
+    made before this existed - so no organization is ever left with books it
+    cannot post to.
+    """
+    cursor.execute(
+        "SELECT COUNT(*) FROM chart_of_accounts WHERE organization_id = %s",
+        (organization_id,)
+    )
+    if cursor.fetchone()[0]:
+        return
+    for code, name, account_type in STARTER_ACCOUNTS:
+        reconcilable = name in ("Trade Receivables", "Trade Creditors")
+        cursor.execute("""
+            INSERT INTO chart_of_accounts
+                (organization_id, code, name, account_type, allow_reconciliation)
+            VALUES (%s, %s, %s, %s, %s)
+        """, (organization_id, code, name, account_type, reconcilable))
+
+
 def ensure_schema(cursor):
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS chart_of_accounts (
@@ -60,29 +98,7 @@ def ensure_schema(cursor):
     # This never overwrites accounts a user already created/edited.
     cursor.execute("SELECT DISTINCT organization_id FROM organizations")
     for (org_id,) in cursor.fetchall():
-        cursor.execute(
-            "SELECT COUNT(*) FROM chart_of_accounts WHERE organization_id = %s",
-            (org_id,)
-        )
-        if cursor.fetchone()[0] == 0:
-            starter_accounts = [
-                ("1000", "Cash in Hand", "Asset"),
-                ("1010", "Bank Account", "Asset"),
-                ("1100", "Trade Receivables", "Asset"),
-                ("2000", "Trade Creditors", "Liability"),
-                ("3000", "Owner's Equity", "Equity"),
-                ("3100", "Retained Earnings", "Equity"),
-                ("4000", "Sales Revenue", "Revenue"),
-                ("5000", "Cost of Goods Sold", "Expense"),
-                ("6000", "General Expenses", "Expense"),
-            ]
-            for code, name, account_type in starter_accounts:
-                reconcilable = name in ("Trade Receivables", "Trade Creditors")
-                cursor.execute("""
-                    INSERT INTO chart_of_accounts
-                        (organization_id, code, name, account_type, allow_reconciliation)
-                    VALUES (%s, %s, %s, %s, %s)
-                """, (org_id, code, name, account_type, reconcilable))
+        seed_default_accounts(cursor, org_id)
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS bank_transfers (
