@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% block title %}New depreciation run{% endblock %}
+{% block active_nav %}chart{% endblock %}
+{% block content %}
+<div class="lp-page-header">
+  <div>
+    <h1 class="lp-page-title">Monthly depreciation</h1>
+    <p class="lp-page-subtitle">
+      {% if period %}What {{ period[0].strftime('%B %Y') }} would charge, before anything is written.{% else %}Choose the month to charge.{% endif %}
+    </p>
+  </div>
+  <a href="{{ url_for('accounting.depreciation_runs_list') }}" class="lp-btn sm">All runs</a>
+</div>
+
+{% if error %}<div class="lp-alert danger" style="margin-bottom:14px;">{{ error }}</div>{% endif %}
+
+<form method="POST" action="{{ url_for('accounting.new_depreciation_run') }}">
+  {{ csrf_field() }}
+  <div class="lp-card" style="margin-bottom:16px;">
+    <div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap;">
+      <label style="font-size:12.5px; font-weight:600;">
+        Month
+        <input type="month" name="month" value="{{ month }}"
+               style="display:block; margin-top:5px; padding:8px 10px; border:1px solid var(--lp-border); border-radius:6px; font:inherit;">
+      </label>
+      <button type="submit" name="action" value="preview" class="lp-btn sm">Preview this month</button>
+      <span style="font-size:12px; color:var(--lp-text-muted);">
+        Previewing writes nothing. The draft is created only when you save it below.
+      </span>
+    </div>
+  </div>
+
+  {% if lines %}
+  {% set charged = lines|selectattr('charge', 'gt', 0)|list %}
+  {% set total = lines|map(attribute='charge')|sum %}
+  <div class="lp-table-wrapper">
+    <table class="lp-table">
+      <thead>
+        <tr>
+          <th style="width:100px;">Code</th>
+          <th>Asset</th>
+          <th>Method</th>
+          <th class="amount">Book value before</th>
+          <th style="width:130px;">Output this month</th>
+          <th class="amount">This month</th>
+          <th class="amount">Accumulated after</th>
+          <th class="amount">Book value after</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for line in lines %}
+        {% set is_units = line.depreciation_method == 'Units of production' %}
+        <tr {% if line.charge <= 0 %}style="opacity:.65;"{% endif %}>
+          <td style="font-family:monospace; font-weight:600;">{{ line.code }}</td>
+          <td>
+            {{ line.name }}
+            {% if line.charge <= 0 and line.note %}
+              <br><span style="font-size:11.5px; color:var(--lp-text-muted);">{{ line.note }}</span>
+            {% endif %}
+          </td>
+          <td style="font-size:12px;">{{ line.depreciation_method }}
+            {% if is_units %}
+              <br><span style="font-size:11.5px; color:var(--lp-text-muted);">
+                {{ line.depreciation_units_used|money }} of {{ line.depreciation_total_units|money }} used
+              </span>
+            {% endif %}
+          </td>
+          <td class="amount">{{ line.book_value_before|money }}</td>
+          <td>
+            {% if is_units %}
+              <input type="number" step="0.01" min="0" name="units_{{ line.account_id }}"
+                     value="{{ units.get(line.account_id, '') if units and line.account_id in units else '' }}"
+                     placeholder="units"
+                     style="width:100%; padding:6px 8px; border:1px solid var(--lp-border); border-radius:6px; font:inherit; font-size:12.5px;">
+            {% else %}
+              <span style="font-size:11.5px; color:var(--lp-text-muted);">
+                by the calendar
+              </span>
+            {% endif %}
+          </td>
+          <td class="amount"><strong>{{ line.charge|money }}</strong></td>
+          <td class="amount">{{ line.accumulated_after|money }}</td>
+          <td class="amount">{{ line.book_value_after|money }}</td>
+        </tr>
+        {% endfor %}
+        <tr style="border-top:2px solid var(--lp-border);">
+          <td colspan="5" style="text-align:right; font-weight:600;">Total for the month</td>
+          <td class="amount" style="font-weight:700;">{{ total|money }}</td>
+          <td colspan="2"></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div style="margin-top:16px; display:flex; gap:14px; align-items:flex-end; flex-wrap:wrap;">
+    <label style="font-size:12.5px; font-weight:600; flex:1 1 320px; max-width:520px;">
+      Note on this run (optional)
+      <input type="text" name="note" value="{{ note }}" placeholder="e.g. the forklift stood idle in October"
+             style="display:block; width:100%; margin-top:5px; padding:8px 10px; border:1px solid var(--lp-border); border-radius:6px; font:inherit;">
+    </label>
+    <button type="submit" name="action" value="save" class="lp-btn primary">Save as a draft</button>
+  </div>
+  <p style="font-size:12px; color:var(--lp-text-muted); margin:8px 0 0;">
+    Nothing reaches the books until the draft is posted. {{ charged|length }} asset{{ '' if charged|length == 1 else 's' }}
+    would be charged this month.
+  </p>
+  {% endif %}
+</form>
+{% endblock %}

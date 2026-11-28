@@ -1,0 +1,131 @@
+{% extends "base.html" %}
+{% block title %}{{ asset.code }} · {{ asset.name }}{% endblock %}
+{% block active_nav %}chart{% endblock %}
+{% block content %}
+<div class="lp-page-header">
+  <div>
+    <h1 class="lp-page-title">{{ asset.name }}</h1>
+    <p class="lp-page-subtitle">{{ asset.code }} · {{ asset.rule_text }}</p>
+  </div>
+  <div style="display:flex; gap:8px;">
+    <a href="{{ url_for('accounting.assets_list') }}" class="lp-btn sm">All assets</a>
+    {% if may('accounting.create') %}
+      <a href="{{ url_for('accounting.edit_account', account_id=asset.account_id) }}" class="lp-btn primary sm">Edit the rule</a>
+    {% endif %}
+  </div>
+</div>
+
+<div class="ad-layout">
+  <div>
+    <div class="lp-card" style="margin-bottom:16px;">
+      <h3 class="ad-h3">What the books say</h3>
+      <div class="ad-figures">
+        <div><span>Cost</span><strong>Rs {{ asset.cost|money }}</strong></div>
+        <div><span>Accumulated depreciation</span><strong>Rs {{ asset.accumulated|money }}</strong></div>
+        <div><span>Book value</span><strong>Rs {{ asset.book_value|money }}</strong></div>
+        <div><span>Residual value</span><strong>Rs {{ asset.residual_value|money }}</strong></div>
+      </div>
+      {% if asset.depreciable and asset.depreciation_method == 'Units of production' %}
+        <p class="ad-note">
+          Output so far: <strong>{{ asset.depreciation_units_used|money }}</strong>
+          of {{ asset.depreciation_total_units|money }} units.
+        </p>
+      {% endif %}
+      <p class="ad-note" style="margin-bottom:0;">
+        Cost is what has been posted to this account; accumulated is what has been posted to
+        <code>{{ asset.code }}-AD</code>. Nothing here is kept in a second place, so a reset run
+        puts these figures back by itself.
+      </p>
+    </div>
+
+    <div class="lp-card">
+      <h3 class="ad-h3">Every month it has been written down</h3>
+      <div class="lp-table-wrapper" style="margin-top:10px;">
+        <table class="lp-table">
+          <thead>
+            <tr>
+              <th style="width:130px;">Month</th>
+              <th class="amount">Book value before</th>
+              <th class="amount">Charge</th>
+              <th class="amount">Accumulated after</th>
+              <th class="amount">Book value after</th>
+              <th style="width:110px;">Run</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for charge in charges %}
+            <tr onclick="window.location='{{ url_for('accounting.depreciation_run_detail', run_id=charge[0]) }}'" style="cursor:pointer;">
+              <td style="font-weight:500;">{{ charge[1].strftime('%b %Y') }}</td>
+              <td class="amount">{{ charge[9]|money }}</td>
+              <td class="amount">{{ charge[4]|money }}</td>
+              <td class="amount">{{ charge[5]|money }}</td>
+              <td class="amount">{{ charge[6]|money }}</td>
+              <td>
+                {% if charge[3] == 'Posted' %}<span class="lp-pill posted">Posted</span>
+                {% else %}<span class="lp-pill draft">Draft</span>{% endif %}
+              </td>
+            </tr>
+            {% else %}
+            <tr><td colspan="6"><div class="lp-empty-state">This asset has not been through a
+              depreciation run yet.</div></td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <aside>
+    <div class="lp-card" style="margin-bottom:16px;">
+      <h3 class="ad-h3">The rule</h3>
+      <dl class="ad-list">
+        <dt>Method</dt><dd>{{ asset.depreciation_method or '—' }}</dd>
+        {% if asset.depreciation_life_years %}<dt>Life</dt><dd>{{ asset.depreciation_life_years|round(2) }} years</dd>{% endif %}
+        {% if asset.depreciation_rate %}<dt>Rate</dt><dd>{{ asset.depreciation_rate|round(3) }}% a year</dd>{% endif %}
+        {% if asset.depreciation_total_units %}<dt>Expected output</dt><dd>{{ asset.depreciation_total_units|money }} units</dd>{% endif %}
+        <dt>Starts</dt><dd>{{ asset.depreciation_start_date.strftime('%d %b %Y') if asset.depreciation_start_date else '—' }}</dd>
+        <dt>Scrap value</dt><dd>Rs {{ asset.residual_value|money }}</dd>
+        <dt>Depreciated</dt>
+        <dd>{% if not asset.depreciable %}No — never written down{% else %}Yes{% endif %}</dd>
+        <dt>Accumulation account</dt>
+        <dd>{% if asset.accumulated_depreciation_account_id %}{{ asset.code }}-AD{% else %}not opened yet{% endif %}</dd>
+      </dl>
+    </div>
+
+    <div class="lp-card">
+      <h3 class="ad-h3">Its entries</h3>
+      <ul class="ad-entries">
+        {% for entry in entries %}
+        <li>
+          <a href="{{ url_for('accounting.journal_entry_detail', journal_header_id=entry[0]) }}">
+            {{ entry[1].strftime('%d %b %Y') }} · {{ entry[2] or 'entry' }}
+          </a>
+          <span>{{ entry[4]|money }}</span>
+          {% if entry[3] != 'Posted' %}<em>draft</em>{% endif %}
+        </li>
+        {% else %}
+        <li class="ad-empty">Nothing has been posted to it yet.</li>
+        {% endfor %}
+      </ul>
+    </div>
+  </aside>
+</div>
+
+<style>
+  .ad-layout { display:grid; grid-template-columns:minmax(0, 1fr) 300px; gap:16px; align-items:start; }
+  @media (max-width: 900px) { .ad-layout { grid-template-columns:1fr; } }
+  .ad-h3 { margin:0; font-size:13.5px; }
+  .ad-figures { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:12px; margin:12px 0; }
+  .ad-figures span { display:block; font-size:11.5px; text-transform:uppercase; letter-spacing:.04em; color:var(--lp-text-muted); }
+  .ad-figures strong { display:block; margin-top:4px; font-size:16px; }
+  .ad-note { font-size:12px; color:var(--lp-text-muted); line-height:1.5; }
+  .ad-list { margin:12px 0 0; font-size:12.5px; }
+  .ad-list dt { color:var(--lp-text-muted); font-size:11.5px; text-transform:uppercase; letter-spacing:.03em; margin-top:9px; }
+  .ad-list dd { margin:2px 0 0; font-weight:600; }
+  .ad-entries { list-style:none; margin:10px 0 0; padding:0; font-size:12.5px; }
+  .ad-entries li { display:flex; justify-content:space-between; gap:8px; padding:6px 0; border-bottom:1px solid var(--lp-border); }
+  .ad-entries li:last-child { border-bottom:none; }
+  .ad-entries em { color:var(--lp-text-muted); font-style:normal; font-size:11px; }
+  .ad-empty { color:var(--lp-text-muted); }
+</style>
+{% endblock %}

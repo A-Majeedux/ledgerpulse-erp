@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% from "_doc_actions.html" import doc_actions with context %}
+{% block title %}Depreciation {{ run.period_start.strftime('%B %Y') }}{% endblock %}
+{% block active_nav %}chart{% endblock %}
+{% block content %}
+<div class="lp-page-header">
+  <div>
+    <h1 class="lp-page-title">Depreciation · {{ run.period_start.strftime('%B %Y') }}</h1>
+    <p class="lp-page-subtitle">
+      {{ run.period_start.strftime('%d %b %Y') }} – {{ run.period_end.strftime('%d %b %Y') }}
+      · {{ lines|length }} asset{{ '' if lines|length == 1 else 's' }}
+    </p>
+  </div>
+  <div style="display:flex; gap:8px; align-items:center;">
+    {% if run.status == 'Posted' %}<span class="lp-pill posted">Posted</span>
+    {% else %}<span class="lp-pill draft">Draft</span>{% endif %}
+    <a href="{{ url_for('accounting.depreciation_runs_list') }}" class="lp-btn sm">All runs</a>
+    {{ doc_actions(menu) }}
+  </div>
+</div>
+
+{% if run.status != 'Posted' %}
+<div class="lp-alert warning" style="margin-bottom:16px;">
+  This run is a <strong>draft</strong>: nothing in the books has moved yet. Posting it writes one
+  entry - each asset charged to Depreciation Expense, its accumulated depreciation credited.
+</div>
+{% else %}
+<div class="lp-alert success" style="margin-bottom:16px;">
+  Posted{{ ' on ' ~ run.posted_at.strftime('%d %b %Y') if run.posted_at else '' }}. Its entry is in
+  the books{% if run.journal_header_id %} -
+  <a href="{{ url_for('accounting.journal_entry_detail', journal_header_id=run.journal_header_id) }}">view the entry</a>{% endif %}.
+</div>
+{% endif %}
+
+{% if run.note %}
+<p style="font-size:12.5px; color:var(--lp-text-muted); margin:-6px 0 14px;">{{ run.note }}</p>
+{% endif %}
+
+<div class="dr-layout">
+  <div class="lp-table-wrapper">
+    <table class="lp-table">
+      <thead>
+        <tr>
+          <th style="width:100px;">Code</th>
+          <th>Asset</th>
+          <th>Method</th>
+          <th class="amount">Book value before</th>
+          <th class="amount">Charged</th>
+          <th class="amount">Accumulated after</th>
+          <th class="amount">Book value after</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for line in lines %}
+        <tr onclick="window.location='{{ url_for('accounting.asset_detail', account_id=line[1]) }}'" style="cursor:pointer;">
+          <td style="font-family:monospace; font-weight:600;">{{ line[2] }}</td>
+          <td>
+            <strong>{{ line[3] }}</strong>
+            <br><span style="font-size:11.5px; color:var(--lp-text-muted);">
+              to {{ line[10] or 'Depreciation Expense' }}{% if line[5] %} · {{ line[5]|money }} units{% endif %}
+            </span>
+          </td>
+          <td style="font-size:12px;">{{ line[4] }}</td>
+          <td class="amount">{{ line[6]|money }}</td>
+          <td class="amount"><strong>{{ line[7]|money }}</strong></td>
+          <td class="amount">{{ line[8]|money }}</td>
+          <td class="amount">{{ line[9]|money }}</td>
+        </tr>
+        {% endfor %}
+        <tr style="border-top:2px solid var(--lp-border);">
+          <td colspan="4" style="text-align:right; font-weight:600;">Total for the month</td>
+          <td class="amount" style="font-weight:700;">{{ run.total|money }}</td>
+          <td colspan="2"></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <aside>
+    <div class="lp-card">
+      <h3 style="margin:0 0 10px; font-size:13.5px;">The entry this posts</h3>
+      <table style="width:100%; font-size:12px; border-collapse:collapse;">
+        {% for line in lines %}
+        <tr>
+          <td style="padding:5px 0; border-bottom:1px solid var(--lp-border);">Dr {{ line[10] or 'Depreciation Expense' }}</td>
+          <td style="padding:5px 0; border-bottom:1px solid var(--lp-border); text-align:right;">{{ line[7]|money }}</td>
+        </tr>
+        <tr>
+          <td style="padding:5px 0 8px; padding-left:12px; color:var(--lp-text-muted);">Cr {{ line[2] }}-AD</td>
+          <td style="padding:5px 0 8px; text-align:right; color:var(--lp-text-muted);">{{ line[7]|money }}</td>
+        </tr>
+        {% endfor %}
+        <tr>
+          <td style="padding-top:8px; font-weight:700;">Both sides</td>
+          <td style="padding-top:8px; font-weight:700; text-align:right;">{{ run.total|money }}</td>
+        </tr>
+      </table>
+      <p style="font-size:11.5px; color:var(--lp-text-muted); margin:10px 0 0; line-height:1.5;">
+        One asset, one pair of lines: the charge never sits on the asset account itself, so the cost
+        stays visible next to what has been written off it.
+      </p>
+    </div>
+  </aside>
+</div>
+
+<style>
+  .dr-layout { display:grid; grid-template-columns:minmax(0, 1fr) 300px; gap:16px; align-items:start; }
+  @media (max-width: 900px) { .dr-layout { grid-template-columns:1fr; } }
+</style>
+{% endblock %}

@@ -1,0 +1,150 @@
+{% extends "base.html" %}
+{% macro field(name, label, value, hint=None, type="number", step="0.01", width="100%") %}
+  <label class="af-label">{{ label }}
+    <input class="af-input" type="{{ type }}" name="{{ name }}" value="{{ value if value is not none else '' }}"
+           {% if type != "date" %}step="{{ step }}"{% endif %} style="width:{{ width }};">
+    {% if hint %}<span class="af-hint">{{ hint }}</span>{% endif %}
+  </label>
+{% endmacro %}
+{% macro check(name, label, checked, hint=None) %}
+  <label class="af-check">
+    <input type="checkbox" name="{{ name }}" {% if checked %}checked{% endif %} onchange="assetFields(this.form)">
+    <span><strong>{{ label }}</strong>{% if hint %}<span class="af-hint">{{ hint }}</span>{% endif %}</span>
+  </label>
+{% endmacro %}
+{% block title %}{% if account %}Edit {{ account.code }}{% else %}New Account{% endif %}{% endblock %}
+{% block active_nav %}chart{% endblock %}
+{% block content %}
+<style>
+  .af-label { display:block; font-size:12.5px; font-weight:600; margin-bottom:12px; color:var(--lp-text); }
+  .af-input { display:block; margin-top:5px; padding:8px 10px; border:1px solid var(--lp-border); border-radius:6px;
+              font:inherit; font-size:13px; background:#fff; }
+  .af-hint { display:block; margin-top:4px; font-size:11.5px; font-weight:400; color:var(--lp-text-muted); line-height:1.45; }
+  .af-check { display:flex; gap:9px; align-items:flex-start; font-size:13px; margin-bottom:14px; }
+  .af-card { background:#fff; border:1px solid var(--lp-border); border-radius:10px; padding:18px 20px; margin-bottom:16px; }
+  .af-card h3 { margin:0 0 4px; font-size:14px; }
+  .af-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:0 16px; }
+</style>
+<div class="lp-page-header">
+  <div>
+    <h1 class="lp-page-title">{% if account %}Edit Account{% else %}New Account{% endif %}</h1>
+    <p class="lp-page-subtitle">
+      {% if account %}{{ account.code }} · {{ account.name }}
+      {% else %}Open a ledger account. If it is a fixed asset, its depreciation rule is set here too.{% endif %}
+    </p>
+  </div>
+  <a href="{{ url_for('accounting.chart_of_accounts_list') }}" class="lp-btn sm">Back to the chart</a>
+</div>
+
+{% if error %}<div class="lp-alert danger" style="margin-bottom:14px;">{{ error }}</div>{% endif %}
+
+<form method="POST" action="{% if account %}{{ url_for('accounting.edit_account', account_id=account.account_id) }}{% else %}{{ url_for('accounting.new_account') }}{% endif %}">
+  {{ csrf_field() }}
+  {% set value = form if form else account %}
+  <div class="af-card">
+    <h3>The account</h3>
+    <p class="af-hint" style="margin:0 0 14px;">What it is called and where it sits in the chart.</p>
+    <div class="af-grid">
+      {{ field("code", "Code", value.get("code") if value else "", type="text") }}
+      {{ field("name", "Name", value.get("name") if value else "", type="text") }}
+      <label class="af-label">Type
+        <select class="af-input" name="account_type" style="width:100%;">
+          {% for t in account_types %}
+            <option value="{{ t }}" {% if value and value.get("account_type") == t %}selected{% endif %}>{{ t }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+    {{ check("allow_reconciliation", "Allow reconciliation",
+             value and value.get("allow_reconciliation"),
+             "For control accounts such as Trade Receivables or Trade Creditors.") }}
+    {% if account %}
+      {{ check("is_active", "Active", value.get("is_active") if value else True,
+               "An inactive account keeps its history but is not offered on new documents.") }}
+    {% endif %}
+  </div>
+
+  <div class="af-card">
+    <h3>Fixed asset &amp; depreciation</h3>
+    <p class="af-hint" style="margin:0 0 14px;">
+      An asset carries its own rule: two machines bought in the same week can be written down over
+      different lives, and land is not written down at all. Nothing is charged by opening the account -
+      the monthly run does the charging, from this rule.
+    </p>
+    {{ check("is_fixed_asset", "This is a fixed asset",
+             value and value.get("is_fixed_asset"),
+             "It appears in the fixed asset register with its cost, accumulated depreciation and book value.") }}
+    <div id="asset-fields" style="display:none; border-top:1px dashed var(--lp-border); padding-top:14px; margin-top:4px;">
+      {{ check("depreciable", "Depreciated",
+               (not value) or value.get("depreciable"),
+               "Untick for land, and for anything held without being used up.") }}
+      <div id="rule-fields">
+        <div class="af-grid">
+          <label class="af-label">Method
+            <select class="af-input" name="depreciation_method" style="width:100%;">
+              <option value="">— choose —</option>
+              {% for m in methods %}
+                <option value="{{ m }}" {% if value and value.get("depreciation_method") == m %}selected{% endif %}>{{ m }}</option>
+              {% endfor %}
+            </select>
+            <span class="af-hint">Straight line: the same amount every month. Reducing balance: a
+              percentage of what is left. Units of production: by how much it produced.</span>
+          </label>
+          {{ field("depreciation_life_years", "Life in years",
+                   value.get("depreciation_life_years") if value else "", step="0.01",
+                   hint="Straight line only. 10 years = 120 monthly charges.") }}
+          {{ field("depreciation_rate", "Yearly rate %",
+                   value.get("depreciation_rate") if value else "", step="0.001",
+                   hint="Reducing balance only - 15% means 15% of the book value each year.") }}
+          {{ field("depreciation_total_units", "Expected output, total units",
+                   value.get("depreciation_total_units") if value else "", step="1",
+                   hint="Units of production only - what the asset will give over its life.") }}
+          {{ field("residual_value", "Scrap / residual value",
+                   value.get("residual_value") if value else 0,
+                   hint="What it will still be worth at the end. Never written down below this.") }}
+          {{ field("depreciation_start_date", "Depreciation starts",
+                   value.get("depreciation_start_date") if value else "", type="date",
+                   hint="Normally the day it was put to use: the first month is charged only for the days it was there.") }}
+          <label class="af-label">Expense account
+            <select class="af-input" name="depreciation_expense_account_id" style="width:100%;">
+              <option value="">— the company's Depreciation Expense —</option>
+              {% for acc in expense_accounts %}
+                <option value="{{ acc[0] }}" {% if value and value.get("depreciation_expense_account_id") == acc[0] %}selected{% endif %}>{{ acc[1] }} · {{ acc[2] }}</option>
+              {% endfor %}
+            </select>
+            <span class="af-hint">Where this asset's charge goes in the profit and loss.</span>
+          </label>
+        </div>
+        <p class="af-hint" style="margin:0;">
+          An accumulation account (<code>{{ (value.get("code") if value else "1234") }}-AD</code>) is opened
+          for the asset automatically, and each month's charge is credited to it.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <button type="submit" class="lp-btn primary">{% if account %}Save changes{% else %}Create account{% endif %}</button>
+  <a href="{{ url_for('accounting.chart_of_accounts_list') }}" class="lp-btn">Cancel</a>
+</form>
+
+<script>
+  // Show the rule only for something it applies to: an asset that is depreciated.
+  function assetFields(form) {
+    var isAsset = form.querySelector('input[name="is_fixed_asset"]');
+    var depreciable = form.querySelector('input[name="depreciable"]');
+    var assetBox = document.getElementById('asset-fields');
+    var ruleBox = document.getElementById('rule-fields');
+    if (!isAsset || !assetBox) return;
+    assetBox.style.display = isAsset.checked ? 'block' : 'none';
+    if (ruleBox && depreciable) ruleBox.style.display = depreciable.checked ? 'block' : 'none';
+  }
+  document.addEventListener('DOMContentLoaded', function () {
+    var form = document.querySelector('form');
+    assetFields(form);
+    var isAsset = form.querySelector('input[name="is_fixed_asset"]');
+    if (isAsset) isAsset.addEventListener('change', function () { assetFields(form); });
+    var depreciable = form.querySelector('input[name="depreciable"]');
+    if (depreciable) depreciable.addEventListener('change', function () { assetFields(form); });
+  });
+</script>
+{% endblock %}

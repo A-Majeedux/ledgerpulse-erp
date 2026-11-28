@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Depreciation{% endblock %}
+{% block active_nav %}chart{% endblock %}
+{% block content %}
+<div class="lp-page-header">
+  <div>
+    <h1 class="lp-page-title">Depreciation</h1>
+    <p class="lp-page-subtitle">One run a month, each asset charged by its own rule. A run is a draft until it is posted.</p>
+  </div>
+  <div style="display:flex; gap:8px;">
+    <a href="{{ url_for('accounting.assets_list') }}" class="lp-btn sm">Fixed assets</a>
+    {% if may('accounting.create') %}
+      <a href="{{ url_for('accounting.new_depreciation_run', month=today.strftime('%Y-%m')) }}" class="lp-btn primary sm">
+        <svg class="ico sm" aria-hidden="true"><use href="#i-plus"/></svg> New monthly run
+      </a>
+    {% endif %}
+  </div>
+</div>
+
+{% if not chargeable %}
+<div class="lp-alert warning" style="margin-bottom:16px;">
+  No asset has a depreciation rule yet, so a run would charge nothing. Open each asset in the
+  Chart of Accounts and set its method, rate or life.
+</div>
+{% endif %}
+
+<div class="lp-table-wrapper">
+  <table class="lp-table">
+    <thead>
+      <tr>
+        <th style="width:140px;">Month</th>
+        <th style="width:140px;">Period</th>
+        <th style="width:90px;">Assets</th>
+        <th class="amount">Charged</th>
+        <th style="width:120px;">Status</th>
+        <th style="width:170px;">Entry</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for run in runs %}
+      <tr onclick="window.location='{{ url_for('accounting.depreciation_run_detail', run_id=run[0]) }}'" style="cursor:pointer;">
+        <td style="font-weight:600;">{{ run[1].strftime('%B %Y') }}</td>
+        <td style="font-size:12px; color:var(--lp-text-muted);">
+          {{ run[1].strftime('%d %b') }} – {{ run[2].strftime('%d %b %Y') }}
+        </td>
+        <td>{{ run[6] }}</td>
+        <td class="amount"><strong>{{ run[4]|money }}</strong></td>
+        <td>
+          {% if run[3] == 'Posted' %}<span class="lp-pill posted">Posted</span>
+          {% else %}<span class="lp-pill draft">Draft</span>{% endif %}
+        </td>
+        <td>
+          {% if run[5] %}
+            <a href="{{ url_for('accounting.journal_entry_detail', journal_header_id=run[5]) }}" onclick="event.stopPropagation();">View entry</a>
+          {% else %}
+            <span style="color:var(--lp-text-muted); font-size:12px;">not posted</span>
+          {% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6"><div class="lp-empty-state">No depreciation has been run yet.</div></td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

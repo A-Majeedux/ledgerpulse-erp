@@ -20,21 +20,29 @@
         <th>Account Name</th>
         <th>Type</th>
         <th>Reconciliation</th>
+        <th>Fixed asset</th>
         <th>Status</th>
       </tr>
     </thead>
     <tbody>
       {% for acc in accounts %}
-      <tr>
+      <tr {% if may('accounting.create') %}onclick="window.location='{{ url_for('accounting.edit_account', account_id=acc[0]) }}'" style="cursor:pointer;"{% endif %}>
         <td style="font-family: monospace; font-weight: 600;">{{ acc[1] }}</td>
         <td style="font-weight: 600;">{{ acc[2] }}</td>
         <td><span class="lp-pill pending" style="font-size: 11px;">{{ acc[3] }}</span></td>
         <td>{% if acc[4] %}<span class="lp-pill posted">Allowed</span>{% else %}<span class="lp-pill draft">No</span>{% endif %}</td>
+        <td>
+          {% if acc[6] %}
+            {% if acc[7] and acc[8] %}<span class="lp-pill pending" style="font-size:11px;">{{ acc[8] }}</span>
+            {% elif not acc[7] %}<span class="lp-pill draft" style="font-size:11px;">Never written down</span>
+            {% else %}<span class="lp-pill draft" style="font-size:11px;">No rule</span>{% endif %}
+          {% else %}<span style="color:var(--lp-text-muted);">—</span>{% endif %}
+        </td>
         <td>{% if acc[5] %}<span class="lp-pill posted">Active</span>{% else %}<span class="lp-pill draft">Inactive</span>{% endif %}</td>
       </tr>
       {% else %}
       <tr>
-        <td colspan="5">
+        <td colspan="6">
           <div class="lp-empty-state">No accounts found in chart of accounts.</div>
         </td>
       </tr>

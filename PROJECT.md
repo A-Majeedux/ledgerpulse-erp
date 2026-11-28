@@ -1716,3 +1716,65 @@ Suite: **419 passed** (104 subtests). Live on the demo company: three payments s
 round read `Posted` (migrated from `Paid`), a new one saved as `Draft` with a draft entry, printed
 with the draft banner, posted to `Posted` (entry posted), reset back to `Draft`, and deleted while a
 draft - leaving the register as it was.
+
+## 44. An asset carries its own depreciation rule (Round 25, WP3)
+
+The module the owner specified on 14 Nov 2026, and the reason the plan took a
+round: *"we should add a depreciation module (the method and rates) while opening
+a new asset in the COA, so that we may select a depreciation method for specific
+assets, not all assets are depreciated on the same rates - land can't be
+depreciated at all."*
+
+**An asset is an account.** Nothing new to learn: open the account in the Chart of
+Accounts, tick **This is a fixed asset**, and the same form asks for the rule -
+method, life or rate or expected output, scrap value, and the date depreciation
+starts. Those live on `chart_of_accounts`, not on the company, which is the whole
+point: two machines bought in the same month can be written down over 10 and 15
+years. Land is the same form with **Depreciated** unticked: it sits in the
+register, shows "Not depreciated", and no run can charge it.
+
+**The three methods** (`accounting/depreciation.py`, pure functions, no database):
+
+| Method | The charge for one month |
+|---|---|
+| Straight line | (cost − scrap) ÷ months of life, pro-rated by days in service |
+| Reducing balance | the book value before the charge × rate ÷ 12, pro-rated by days |
+| Units of production | (cost − scrap) × this month's output ÷ expected output |
+
+The first month is **pro-rated by days in service** (the owner's answer), so a
+machine put to use on the 16th of a 30-day month is charged half. Every method is
+capped at what is left above the scrap value, so books never pass it.
+
+**The monthly run.** One run a month, and it is a draft until it is posted - the
+same rule as WP1 and WP2. The screen previews the month from the rules already
+stored (nothing written), asks for this month's output per units-of-production
+asset, and saves what is on the screen. Posting writes **one balanced entry**:
+each asset's charge to Depreciation Expense, the same amount credited to its own
+accumulated-depreciation account `<code>-AD` (opened automatically when the asset
+is opened). Reset takes the month out of the books and the assets go back;
+delete is draft-only; a month cannot be run twice; all three actions sit in
+`core/docmenu.py` with `accounting.post` on both menu and route.
+
+**The figures are read from the books, not kept beside them.** Cost is what has
+been posted to the asset account (opening cost included, so assets brought
+forward work), accumulated is what has been posted to `<code>-AD`. Reset therefore
+needs no arithmetic to undo: the journal is the record and the register follows
+it. Units of production keeps its own count of output, moved only by posting and
+put back by reset.
+
+**Screens.** `Fixed Assets` register (cost, accumulated, book value, a written-down
+bar, and the accounts on the Asset side that are *not* set up as assets, one click
+from the fix), an asset page (its rule, the books' figures, every month it has
+been written down, its entries), `Depreciation` (the months run, draft or posted),
+a preview/new screen, and the run page showing what the entry will be before it
+is. Account edit is new (`/accounting/chart-of-accounts/<id>/edit`), because a
+rule written wrong has to be correctable; the old new-account page is gone and both
+screens share `accounting/account_form.html`.
+
+Suite: **462 passed** (107 subtests), 42 of them new. Live on the demo company: a
+delivery van (straight line, 5 years, 150,000 scrap) opened through the form with
+its `1600-AD` account; land opened as never-written-down; a forklift (reducing
+balance 20%) and a bagging line (units of production, 100,000 units); November's
+57,500 run posted - the van's book value fell to 3,542,500 - and December and
+January left as drafts, January carrying the bagging line's 4,000 units and its
+36,000 charge.

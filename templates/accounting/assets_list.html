@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}Fixed Assets{% endblock %}
+{% block active_nav %}chart{% endblock %}
+{% block content %}
+<div class="lp-page-header">
+  <div>
+    <h1 class="lp-page-title">Fixed Assets</h1>
+    <p class="lp-page-subtitle">What the company owns, what it cost, and how much of it has been written down.</p>
+  </div>
+  <div style="display:flex; gap:8px;">
+    <a href="{{ url_for('accounting.depreciation_runs_list') }}" class="lp-btn sm">Depreciation runs</a>
+    {% if may('accounting.create') %}
+      <a href="{{ url_for('accounting.new_account') }}" class="lp-btn primary sm">
+        <svg class="ico sm" aria-hidden="true"><use href="#i-plus"/></svg> Add asset
+      </a>
+    {% endif %}
+  </div>
+</div>
+
+<div class="fa-summary">
+  <div class="fa-stat"><span>Cost</span><strong>Rs {{ totals.cost|money }}</strong></div>
+  <div class="fa-stat"><span>Accumulated depreciation</span><strong>Rs {{ totals.accumulated|money }}</strong></div>
+  <div class="fa-stat"><span>Book value</span><strong>Rs {{ totals.book_value|money }}</strong></div>
+  <div class="fa-stat"><span>Assets being written down</span><strong>{{ totals.depreciable|length }}</strong></div>
+</div>
+
+<style>
+  .fa-summary { display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:12px; margin-bottom:18px; }
+  .fa-stat { background:#fff; border:1px solid var(--lp-border); border-radius:10px; padding:14px 16px; }
+  .fa-stat span { display:block; font-size:11.5px; text-transform:uppercase; letter-spacing:.04em; color:var(--lp-text-muted); }
+  .fa-stat strong { display:block; margin-top:6px; font-size:17px; }
+  .fa-bar { height:6px; border-radius:3px; background:#eef2f6; overflow:hidden; margin-top:8px; max-width:200px; }
+  .fa-bar > i { display:block; height:100%; background:var(--lp-accent, #4a7ba7); }
+</style>
+
+<div class="lp-table-wrapper">
+  <table class="lp-table">
+    <thead>
+      <tr>
+        <th style="width:110px;">Code</th>
+        <th>Asset</th>
+        <th>How it is written down</th>
+        <th class="amount">Cost</th>
+        <th class="amount">Accumulated</th>
+        <th class="amount">Book value</th>
+        <th style="width:150px;">Written down</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for asset in assets %}
+      {% set pct = (asset.accumulated / asset.cost * 100) if asset.cost and asset.cost > 0 else 0 %}
+      <tr onclick="window.location='{{ url_for('accounting.asset_detail', account_id=asset.account_id) }}'" style="cursor:pointer;">
+        <td style="font-family:monospace; font-weight:600;">{{ asset.code }}</td>
+        <td>
+          <strong>{{ asset.name }}</strong>
+          {% if not asset.is_active %}<span class="lp-pill draft" style="margin-left:6px; font-size:10.5px;">Inactive</span>{% endif %}
+        </td>
+        <td style="font-size:12.5px; color:var(--lp-text-muted);">{{ asset.rule_text }}
+          {% if asset.depreciable and asset.depreciation_start_date %}
+            <br><span style="font-size:11.5px;">from {{ asset.depreciation_start_date.strftime('%d %b %Y') }}</span>
+          {% endif %}
+        </td>
+        <td class="amount">{{ asset.cost|money }}</td>
+        <td class="amount">{{ asset.accumulated|money }}</td>
+        <td class="amount"><strong>{{ asset.book_value|money }}</strong></td>
+        <td>
+          <div class="fa-bar"><i style="width:{{ [pct, 100]|min }}%;"></i></div>
+          <span style="font-size:11.5px; color:var(--lp-text-muted);">{{ "%.0f"|format(pct) }}%</span>
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7">
+        <div class="lp-empty-state">
+          No fixed assets yet. Open an account in the Chart of Accounts and tick <strong>This is a fixed asset</strong>
+          to give it a depreciation rule.
+        </div>
+      </td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% if candidates %}
+<div class="lp-card" style="margin-top:18px;">
+  <h3 style="margin:0 0 4px; font-size:14px;">Asset accounts that are not set up as assets</h3>
+  <p style="margin:0 0 12px; font-size:12.5px; color:var(--lp-text-muted);">
+    These are on the Asset side of the chart but carry no depreciation rule, so the register ignores them.
+  </p>
+  <div style="display:flex; flex-wrap:wrap; gap:8px;">
+    {% for acc in candidates %}
+      {% if may('accounting.create') %}
+        <a href="{{ url_for('accounting.edit_account', account_id=acc[0]) }}" class="lp-btn sm">{{ acc[1] }} · {{ acc[2] }}</a>
+      {% else %}
+        <span class="lp-pill pending">{{ acc[1] }} · {{ acc[2] }}</span>
+      {% endif %}
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+{% endblock %}

@@ -89,7 +89,7 @@ posted; resetting a payment puts the bill back to what it owed.
 
 ---
 
-## WP3 — The depreciation module *(the one you specified)*
+## WP3 — The depreciation module *(the one you specified)*  ✅ **built**
 
 ### The idea
 

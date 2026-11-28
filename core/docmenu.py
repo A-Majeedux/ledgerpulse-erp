@@ -160,6 +160,28 @@ ACTIONS = {
          "confirm": "Delete this draft payment? Its draft journal entry goes with it, and no money "
                     "was ever in the books."},
     ],
+    # A month's depreciation. The charge is decided as a draft - every asset's
+    # own rule is already known - and only posting it puts the month in the books.
+    "depreciation_run": [
+        {"key": "post", "label": "Post this month", "icon": "i-check",
+         "url": "/accounting/depreciation/{id}/post", "post": True,
+         "permission": "accounting.post", "draft_only": True,
+         "confirm": "Post this depreciation run? One entry goes into the books: each asset is "
+                    "charged to Depreciation Expense and its accumulated depreciation rises by "
+                    "the same amount.",
+         "blocked_note": "This run is already posted."},
+        {"key": "reset", "label": "Reset to draft (to correct it)", "icon": "i-arrow-up",
+         "url": "/accounting/depreciation/{id}/reset-to-draft", "post": True,
+         "permission": "accounting.post", "posted_only": True,
+         "confirm": "Reset this run to a draft? Its entry stops counting, so every asset goes "
+                    "back to the book value it had before the run.",
+         "blocked_note": "Only a posted run can be reset."},
+        {"key": "delete", "label": "Delete this draft", "icon": "i-trash",
+         "url": "/accounting/depreciation/{id}/delete", "post": True,
+         "permission": "accounting.create", "draft_only": True, "tone": "danger",
+         "blocked_note": "A posted run cannot be deleted - reset it to a draft first.",
+         "confirm": "Delete this draft run? Nothing was in the books, so nothing changes."},
+    ],
 }
 
 
