@@ -1609,3 +1609,16 @@ The demo login is now the *company's* administrator (`demo@zyro.local`), not the
 lands in the company's books instead of the head office that owns the platform.
 
 Suite: **392 passed** (104 subtests) on a database built from scratch.
+
+## 41. A preview that survives being wiped (Round 24, continued)
+
+The machinery that showed the demo - a virtualenv, a PostgreSQL data directory and a small preview server - lived in
+`/tmp`, which is exactly the place that does not survive. When the sandbox was rebuilt, the app was fine and there
+was nothing to look at.
+
+`scripts/preview_demo.py` now lives with the code. It builds the demo company if it is missing (through
+`scripts/seed_demo.py`) and then serves the app on port 8000 with the two relaxations a framed preview needs: a
+third-party-readable session cookie and no CSRF token. Both are printed at the top of the file, and everything
+else - passwords, permissions, scoping, the audit trail - is untouched. It is a preview tool, not a deployment.
+
+    DATABASE_URL=postgresql://postgres:@/zyro_demo?host=/tmp/pgdata  python scripts/preview_demo.py
