@@ -261,7 +261,7 @@
     {% if receipts %}
     <div class="lp-table-wrapper">
       <table class="lp-table">
-        <thead><tr><th>Date</th><th>Voucher</th><th class="amount">Amount</th><th>Memo</th></tr></thead>
+        <thead><tr><th>Date</th><th>Voucher</th><th class="amount">Amount</th><th>Memo</th><th>State</th></tr></thead>
         <tbody>
           {% for receipt in receipts[:20] %}
           <tr>
@@ -269,6 +269,10 @@
             <td><a href="{{ url_for('customers.customer_receipt_detail', customer_receipt_id=receipt.receipt_id) }}">{{ receipt.voucher_no or '—' }}</a></td>
             <td class="amount">{{ receipt.amount_text }}</td>
             <td>{{ receipt.memo or '' }}</td>
+            <td>
+              {% if receipt.is_draft %}<span class="lp-pill draft">Draft</span>
+              {% else %}<span class="lp-pill posted">Posted</span>{% endif %}
+            </td>
           </tr>
           {% endfor %}
         </tbody>

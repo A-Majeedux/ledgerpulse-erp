@@ -1622,3 +1622,55 @@ third-party-readable session cookie and no CSRF token. Both are printed at the t
 else - passwords, permissions, scoping, the audit trail - is untouched. It is a preview tool, not a deployment.
 
     DATABASE_URL=postgresql://postgres:@/zyro_demo?host=/tmp/pgdata  python scripts/preview_demo.py
+
+## 42. A receipt is a draft until somebody posts it (Round 25, WP1)
+
+Round 25 opened with the plan itself (`docs/PLAN-round-25.md`): every remaining gap except LC / landed cost,
+with a depreciation module in which **each asset carries its own method and rate**. The five open questions
+were answered - straight line **and** reducing balance **and** units of production; a first month pro-rated
+by days; one accumulated-depreciation account per asset, created automatically; retention on **both** sides;
+tax-inclusive as a **whole-document** switch - and the plan was corrected to say so before any code was
+written. WP1 is the first package built.
+
+**Why.** A receipt used to hit the ledger the moment it was saved. A typo - the wrong customer, a slip of a
+digit, a cheque that never cleared - became accounting, and the only cure was deleting an entry the books had
+already counted.
+
+**Schema** (`customers/schema.py`), additive and idempotent: `customer_receipts` gains `status` (default
+`Draft`), `posted_at`, `posted_by` and `draft_allocations` (the matches it is *meant* to make, as JSON).
+Existing rows are first set to `Posted` **and then** the default becomes `Draft`, in that order, so an
+upgrade never un-posts a receipt that is already in the books.
+
+**What saving does now.** The journal entry is written and left as a **draft**, the intended matches are kept
+beside the receipt, and nothing else moves: no invoice is settled, no customer balance changes, the statement
+and the dashboard do not count it, and the print says **DRAFT — NOT POSTED — NOT A VALID VOUCHER**.
+
+**The plan is checked when the draft is saved.** `apply_receipt_to_invoices` was split into
+`check_allocations` (read-only: the invoice is ours, it is posted, it still owes that much, and the matches
+do not exceed the receipt) and the writing half. Saving runs the check, so a draft can never carry a match
+that posting would refuse - the person is told at the moment they type it, not days later when they post.
+
+**Post** (`POST /customers/receipts/<id>/post`, `sales.post`) posts the entry and applies the matches in one
+transaction, and stamps `posted_at`/`posted_by`. **Reset to draft** (`.../reset-to-draft`) takes its own
+matches off, rewrites each freed invoice's paid and outstanding figures, puts the entry back to draft, and
+**keeps the plan**, so posting again settles the same invoices. **Delete** is a draft-only action: the route
+refuses a posted receipt and says to reset it first, instead of quietly removing something the books counted.
+
+The three actions live in `core/docmenu.py` - the one place every document's gear menu comes from - so they
+are role-gated in the menu *and* on the route (`sales.post`), and a draft's menu offers Post and Delete but no
+Reset, while a posted receipt's offers Reset and not the other two, greyed out with the reason.
+
+**What else changed to stay honest.** A draft is not money: `customer_totals` counts posted receipts only,
+the customer statement and the dashboard leave drafts out, the "unapplied receipts" picker on an invoice does
+not offer one, matching *to* a draft from an invoice is refused with a sentence, and the customer card lists
+it with a Draft pill rather than pretending it is received. The register gained a **Status** column and a
+Draft/Posted filter, and the new-receipt form now says **Save as draft** and explains that posting is the
+separate step.
+
+A pre-existing bug fell out of the work: the customer card's receipts table read a `voucher_no` the row never
+carried, so its voucher column was always a dash. It carries the voucher now.
+
+Suite: **405 passed** (104 subtests). Live on the demo company: a receipt saved as `Draft` with its entry
+`Draft`, posted to `Posted` (entry posted, `posted_at` set), reset to `Draft` (entry draft, `posted_at`
+cleared, plan kept), deleted while a draft (receipt and its entry gone), with the receipt seeded before this
+round still reading `Posted`.

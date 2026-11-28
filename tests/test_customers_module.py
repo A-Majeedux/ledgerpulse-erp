@@ -198,8 +198,8 @@ class CustomersModuleTests(unittest.TestCase):
         from customers.services import apply_receipt_to_invoices
         conn = self.db()
         cursor = conn.cursor()
-        cursor.execute("INSERT INTO customer_receipts (organization_id, customer_id, amount, receipt_date) "
-                       "VALUES (%s, %s, %s, %s) RETURNING customer_receipt_id",
+        cursor.execute("INSERT INTO customer_receipts (organization_id, customer_id, amount, receipt_date, status) "
+                       "VALUES (%s, %s, %s, %s, 'Posted') RETURNING customer_receipt_id",
                        (self.org_id, customer_id, amount, day))
         receipt_id = cursor.fetchone()[0]
         if allocations:

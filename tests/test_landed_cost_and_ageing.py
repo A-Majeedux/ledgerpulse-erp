@@ -435,8 +435,29 @@ class ReceiptAllocationTests(_OneCompanyPerTest):
         form.update(changes)
         return form
 
-    def save_receipt(self, **changes):
-        return self.client.post("/customers/receipts/new", data=self.receipt_form(**changes))
+    def save_receipt(self, post=True, **changes):
+        """Save a receipt, and post it unless the test is about drafts.
+
+        Returns the page the person ends up on - the form again if it was
+        refused, otherwise the receipt's own page - so a test can read what he
+        would read.
+        """
+        created = self.client.post("/customers/receipts/new", data=self.receipt_form(**changes))
+        if created.status_code != 302:
+            return created
+        receipt_id = self.latest_receipt_id()
+        if post:
+            self.client.post(f"/customers/receipts/{receipt_id}/post", data={"csrf_token": "test-csrf"})
+        return self.client.get(f"/customers/receipts/{receipt_id}")
+
+    def latest_receipt_id(self):
+        conn, cursor = self.raw()
+        cursor.execute("SELECT customer_receipt_id FROM customer_receipts WHERE organization_id = %s "
+                       "ORDER BY customer_receipt_id DESC", (self.org_id,))
+        receipt_id = cursor.fetchone()[0]
+        cursor.close()
+        conn.close()
+        return receipt_id
 
     def invoice_figures(self, invoice_id):
         """What the receipt tests care about: (applied, still due)."""
@@ -456,13 +477,13 @@ class ReceiptAllocationTests(_OneCompanyPerTest):
     def test_a_receipt_can_settle_an_invoice_and_the_balance_is_real(self):
         invoice_id = self.make_invoice("60000")
         response = self.save_receipt(**{"invoice_id[]": [str(invoice_id)], "alloc_amount[]": ["25000"]})
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 200)
 
         paid, due = self.invoice_figures(invoice_id)
         self.assertEqual(paid, Decimal("25000.00"))
         self.assertEqual(due, Decimal("35000.00"))
 
-        page = self.client.get(response.headers["Location"]).get_data(as_text=True)
+        page = response.get_data(as_text=True)
         self.assertIn("Invoices this receipt settles", page)
         self.assertIn("25,000.00", page)
         self.assertIn("35,000.00", page)        # 60,000 receipt less 25,000 applied
@@ -528,9 +549,7 @@ class ReceiptAllocationTests(_OneCompanyPerTest):
         self.assertIn("belongs to another customer", response.get_data(as_text=True))
 
     def test_a_receipt_that_matches_nothing_still_saves(self):
-        response = self.save_receipt()
-        self.assertEqual(response.status_code, 302)
-        page = self.client.get(response.headers["Location"]).get_data(as_text=True)
+        page = self.save_receipt().get_data(as_text=True)
         self.assertIn("not matched to any invoice", page)
 
     def test_the_picker_lists_only_posted_invoices_with_something_owed(self):
@@ -612,6 +631,14 @@ class CustomerAgeingTests(_OneCompanyPerTest):
             "invoice_id[]": [str(invoice_id)],
             "alloc_amount[]": ["60000"],
         })
+        # A receipt only takes the money off the invoice when it is posted.
+        conn, cursor = self.raw()
+        cursor.execute("SELECT customer_receipt_id FROM customer_receipts WHERE organization_id = %s "
+                       "ORDER BY customer_receipt_id DESC", (self.org_id,))
+        receipt_id = cursor.fetchone()[0]
+        cursor.close()
+        conn.close()
+        self.client.post(f"/customers/receipts/{receipt_id}/post", data={"csrf_token": "test-csrf"})
         page = self.client.get("/customers/reports/ageing?as_of=2026-11-14").get_data(as_text=True)
         self.assertIn("Nothing is owed by any customer", page)
 

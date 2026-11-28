@@ -116,9 +116,9 @@ class _OneCompany(unittest.TestCase):
             INSERT INTO customer_receipts
                 (organization_id, customer_id, amount, receipt_date, memo, deposit_to_account_id,
                  has_wht, wht_rate, wht_amount, voucher_no, payment_type, journal_name, payment_method,
-                 cheque_no, cheque_bank, cheque_date)
+                 cheque_no, cheque_bank, cheque_date, status)
             VALUES (%s, %s, %s, %s, 'Against invoice', %s, %s, %s, %s, %s,
-                    'Customer Payment', 'Customer Receipts', %s, %s, %s, %s)
+                    'Customer Payment', 'Customer Receipts', %s, %s, %s, %s, 'Posted')
             RETURNING customer_receipt_id
         """, (self.org_id, self.customer_id, Decimal(amount), date(2026, 11, 4), self.cash_id,
               wht is not None, wht, wht_amount, voucher_no, method,

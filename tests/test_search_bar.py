@@ -313,7 +313,7 @@ class SearchBarDatabaseTests(unittest.TestCase):
         conn = self.db()
         cursor = conn.cursor()
         cursor.execute("INSERT INTO customer_receipts (organization_id, customer_id, amount, receipt_date, "
-                       "voucher_no, memo) VALUES (%s, %s, 500, '2026-09-12', 'CPV/1', 'Cheque from Alpha') "
+                       "voucher_no, memo, status) VALUES (%s, %s, 500, '2026-09-12', 'CPV/1', 'Cheque from Alpha', 'Posted') "
                        "RETURNING customer_receipt_id", (self.org_id, self.customers["Alpha Traders"]))
         receipt_id = cursor.fetchone()[0]
         conn.commit()
@@ -329,7 +329,7 @@ class SearchBarDatabaseTests(unittest.TestCase):
         conn = self.db()
         cursor = conn.cursor()
         cursor.execute("INSERT INTO customer_receipts (organization_id, customer_id, amount, receipt_date, "
-                       "voucher_no, deposit_to_account_id) VALUES (%s, %s, 300, '2026-09-12', 'CPV/9', %s) "
+                       "voucher_no, deposit_to_account_id, status) VALUES (%s, %s, 300, '2026-09-12', 'CPV/9', %s, 'Posted') "
                        "RETURNING customer_receipt_id",
                        (self.org_id, self.customers["Alpha Traders"], self.accounts["1100"]))
         receipt_id = cursor.fetchone()[0]

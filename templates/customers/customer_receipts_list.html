@@ -42,6 +42,7 @@
         <th>Cheque</th>
         <th class="amount">Amount</th>
         <th>WHT</th>
+        <th>Status</th>
         <th style="width:52px;"></th>
       </tr>
     </thead>
@@ -60,6 +61,10 @@
         <td class="amount">{{ (r[2])|money }}</td>
         <td>{% if r[4] %}<span class="lp-pill posted">Yes</span>{% else %}—{% endif %}</td>
         <td>
+          {% if (r[10] or 'Posted') == 'Draft' %}<span class="lp-pill draft">Draft</span>
+          {% else %}<span class="lp-pill posted">Posted</span>{% endif %}
+        </td>
+        <td>
           <a href="{{ url_for('customers.customer_receipt_print', customer_receipt_id=r[0]) }}"
              class="lp-btn ghost sm" target="_blank" rel="noopener" title="Print this voucher"
              onclick="event.stopPropagation();">
@@ -69,7 +74,7 @@
       </tr>
       {% else %}
       <tr>
-        <td colspan="8" style="text-align:center; color: var(--lp-text-muted); padding: 30px;">
+        <td colspan="9" style="text-align:center; color: var(--lp-text-muted); padding: 30px;">
           {% if tab == 'cheques' %}No cheques have been received yet.{% else %}No receipts recorded yet.{% endif %}
         </td>
       </tr>

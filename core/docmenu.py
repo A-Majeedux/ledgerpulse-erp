@@ -71,12 +71,24 @@ ACTIONS = {
          "url": "/customers/receipts/{id}/print", "post": False},
         {"key": "duplicate", "label": "Copy to a new receipt", "icon": "i-refresh",
          "url": "/customers/receipts/new?from={id}", "post": False, "permission": "sales.create"},
-        {"key": "delete", "label": "Delete this receipt", "icon": "i-trash",
+        {"key": "post", "label": "Post this receipt", "icon": "i-check",
+         "url": "/customers/receipts/{id}/post", "post": True, "permission": "sales.post",
+         "draft_only": True,
+         "confirm": "Post this receipt? Its entry goes into the books and the invoices it names are "
+                    "settled by it.",
+         "blocked_note": "This receipt is already posted."},
+        {"key": "reset", "label": "Reset to draft (to correct it)", "icon": "i-arrow-up",
+         "url": "/customers/receipts/{id}/reset-to-draft", "post": True, "permission": "sales.post",
+         "posted_only": True,
+         "confirm": "Reset this receipt to a draft? Its entry stops counting in the books and the "
+                    "invoices it settled owe what they owed again.",
+         "blocked_note": "Only a posted receipt can be reset."},
+        {"key": "delete", "label": "Delete this draft", "icon": "i-trash",
          "url": "/customers/receipts/{id}/delete", "post": True, "permission": "sales.post",
-         "tone": "danger", "blocked_by": "has_allocations",
-         "blocked_note": "Matched to an invoice - unmatch it before deleting the receipt.",
-         "confirm": "Delete this receipt? Its journal entry is removed from the books and the "
-                    "money is no longer received. This cannot be undone."},
+         "draft_only": True, "tone": "danger",
+         "blocked_note": "A posted receipt cannot be deleted - reset it to a draft first.",
+         "confirm": "Delete this draft receipt? Its draft journal entry goes with it, and no money "
+                    "was ever in the books. This cannot be undone."},
     ],
     "journal_entry": [
         {"key": "edit", "label": "Edit this draft", "icon": "i-edit",

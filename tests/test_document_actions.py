@@ -69,18 +69,25 @@ class DocumentMenuRulesTests(unittest.TestCase):
         duplicate = [item for item in items if item["key"] == "duplicate"][0]
         self.assertTrue(duplicate["allowed"])                   # a posted one may still be copied
 
-    def test_a_matched_receipt_cannot_be_deleted(self):
+    def test_a_posted_receipt_is_reset_before_it_can_be_deleted(self):
         import core.docmenu as menu_module
         original = menu_module._may
         menu_module._may = lambda *args: True
         try:
-            items = build_menu("customer_receipt", 3, status="Posted", user_id=1, organization_id=2,
-                               extra={"has_allocations": True})
+            posted = build_menu("customer_receipt", 3, status="Posted", user_id=1, organization_id=2)
+            draft = build_menu("customer_receipt", 3, status="Draft", user_id=1, organization_id=2)
         finally:
             menu_module._may = original
-        delete = [item for item in items if item["key"] == "delete"][0]
-        self.assertFalse(delete["allowed"])
-        self.assertIn("unmatch it before deleting", delete["note"])
+        by_key = lambda items, key: [item for item in items if item["key"] == key][0]
+        # a posted receipt: it can be reset and printed, but not deleted or posted again
+        self.assertFalse(by_key(posted, "delete")["allowed"])
+        self.assertIn("reset it to a draft first", by_key(posted, "delete")["note"])
+        self.assertTrue(by_key(posted, "reset")["allowed"])
+        self.assertFalse(by_key(posted, "post")["allowed"])
+        # a draft: it can be posted and deleted, but there is nothing to reset
+        self.assertTrue(by_key(draft, "delete")["allowed"])
+        self.assertTrue(by_key(draft, "post")["allowed"])
+        self.assertFalse(by_key(draft, "reset")["allowed"])
 
     def test_a_person_without_the_permission_is_offered_nothing_that_changes_anything(self):
         # has_permission() answers False in a database-less run. Printing changes
@@ -259,13 +266,13 @@ class DocumentActionsDatabaseTests(unittest.TestCase):
         conn.close()
         return invoice_id
 
-    def receipt(self, amount="400.00", allocations=()):
+    def receipt(self, amount="400.00", allocations=(), status="Posted"):
         conn = self.db()
         cursor = conn.cursor()
         cursor.execute("INSERT INTO customer_receipts (organization_id, customer_id, amount, receipt_date, voucher_no, "
-                       "deposit_to_account_id) "
-                       "VALUES (%s, %s, %s, '2026-09-05', 'CPV/TEST/1', %s) RETURNING customer_receipt_id",
-                       (self.org_id, self.customer_id, amount, self.accounts["1000"]))
+                       "deposit_to_account_id, status) "
+                       "VALUES (%s, %s, %s, '2026-09-05', 'CPV/TEST/1', %s, %s) RETURNING customer_receipt_id",
+                       (self.org_id, self.customer_id, amount, self.accounts["1000"], status))
         receipt_id = cursor.fetchone()[0]
         for invoice_id, applied in allocations:
             cursor.execute("INSERT INTO customer_receipt_allocations (customer_receipt_id, sales_invoice_id, "
@@ -358,8 +365,8 @@ class DocumentActionsDatabaseTests(unittest.TestCase):
         self.assertIn('value="400.00"', page)                               # the amount is carried over
         self.assertIn("selected", page)                                     # the customer too
 
-    def test_an_unmatched_receipt_can_be_deleted(self):
-        receipt_id = self.receipt(amount="400.00")
+    def test_an_unmatched_draft_receipt_can_be_deleted(self):
+        receipt_id = self.receipt(amount="400.00", status="Draft")
         response = self.client.post(f"/customers/receipts/{receipt_id}/delete", data={"csrf_token": "test-csrf"})
         self.assertEqual(response.status_code, 302)
         conn = self.db()
@@ -370,13 +377,13 @@ class DocumentActionsDatabaseTests(unittest.TestCase):
         conn.close()
         self.assertEqual(receipts, 0)
 
-    def test_a_matched_receipt_cannot_be_deleted(self):
+    def test_a_posted_receipt_cannot_be_deleted_until_it_is_reset(self):
         invoice_id = self.invoice()
         receipt_id = self.receipt(amount="400.00", allocations=[(invoice_id, "400.00")])
         response = self.client.post(f"/customers/receipts/{receipt_id}/delete", data={"csrf_token": "test-csrf"},
                                     follow_redirects=True)
         page = response.get_data(as_text=True)
-        self.assertIn("matched to an invoice, so it cannot be deleted", page)
+        self.assertIn("is posted. Reset it to a draft before deleting it", page)
         conn = self.db()
         cursor = conn.cursor()
         cursor.execute("SELECT COUNT(*) FROM customer_receipts WHERE organization_id = %s", (self.org_id,))

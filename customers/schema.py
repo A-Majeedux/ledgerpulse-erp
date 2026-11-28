@@ -147,6 +147,25 @@ def ensure_schema(cursor):
     cursor.execute("ALTER TABLE customer_receipts ADD COLUMN IF NOT EXISTS cheque_no VARCHAR(50)")
     cursor.execute("ALTER TABLE customer_receipts ADD COLUMN IF NOT EXISTS cheque_bank VARCHAR(150)")
     cursor.execute("ALTER TABLE customer_receipts ADD COLUMN IF NOT EXISTS cheque_date DATE")
+
+    # --- draft, then posted (Round 25) ------------------------------------
+    # A receipt used to enter the books the moment it was saved, so a mistyped
+    # figure was accounting before anybody had looked at it. It is a draft now,
+    # like an invoice: the entry it writes waits in draft with it, and the money
+    # only moves when somebody posts it.
+    #
+    # The column is added without a default, everything already in the books is
+    # marked Posted, and only then does the default become Draft - so upgrades
+    # never turn a real receipt back into a draft.
+    cursor.execute("ALTER TABLE customer_receipts ADD COLUMN IF NOT EXISTS status VARCHAR(20)")
+    cursor.execute("UPDATE customer_receipts SET status = 'Posted' WHERE status IS NULL")
+    cursor.execute("ALTER TABLE customer_receipts ALTER COLUMN status SET DEFAULT 'Draft'")
+    cursor.execute("ALTER TABLE customer_receipts ADD COLUMN IF NOT EXISTS posted_at TIMESTAMP")
+    cursor.execute("ALTER TABLE customer_receipts ADD COLUMN IF NOT EXISTS posted_by INTEGER REFERENCES users(user_id)")
+    # What the draft is *meant* to settle, kept as text until it is posted: the
+    # allocations table only ever holds money that has actually moved, so a
+    # draft cannot make an invoice look paid (customers/services.py).
+    cursor.execute("ALTER TABLE customer_receipts ADD COLUMN IF NOT EXISTS draft_allocations TEXT")
     # One voucher number per company, never twice (customers/services.py).
     cursor.execute("""
         CREATE UNIQUE INDEX IF NOT EXISTS customer_receipts_voucher_no_key

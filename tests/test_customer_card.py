@@ -593,8 +593,8 @@ class CustomerCardDatabaseTests(unittest.TestCase):
         conn = get_conn()
         cursor = conn.cursor()
         cursor.execute("""
-            INSERT INTO customer_receipts (organization_id, customer_id, amount, receipt_date)
-            VALUES (%s, %s, 100, CURRENT_DATE)
+            INSERT INTO customer_receipts (organization_id, customer_id, amount, receipt_date, status)
+            VALUES (%s, %s, 100, CURRENT_DATE, 'Posted')
         """, (self.org_id, customer_id))
         conn.commit()
         cursor.close()
@@ -641,8 +641,8 @@ class CustomerCardDatabaseTests(unittest.TestCase):
         conn = get_conn()
         cursor = conn.cursor()
         cursor.execute("""
-            INSERT INTO customer_receipts (organization_id, customer_id, amount, receipt_date)
-            VALUES (%s, %s, 100, CURRENT_DATE)
+            INSERT INTO customer_receipts (organization_id, customer_id, amount, receipt_date, status)
+            VALUES (%s, %s, 100, CURRENT_DATE, 'Posted')
         """, (self.org_id, customer_id))
         conn.commit()
         cursor.close()
@@ -868,8 +868,8 @@ class CustomerCardDatabaseTests(unittest.TestCase):
         from core.db import get_conn
         conn = get_conn()
         cursor = conn.cursor()
-        cursor.execute("INSERT INTO customer_receipts (organization_id, customer_id, amount, receipt_date) "
-                       "VALUES (%s, %s, %s, '2026-11-02')", (self.org_id, customer_id, amount))
+        cursor.execute("INSERT INTO customer_receipts (organization_id, customer_id, amount, receipt_date, status) "
+                       "VALUES (%s, %s, %s, '2026-11-02', 'Posted')", (self.org_id, customer_id, amount))
         conn.commit()
         cursor.close()
         conn.close()

@@ -263,7 +263,7 @@ def home():
         SELECT cr.customer_receipt_id, c.name, cr.receipt_date, cr.amount, '—' AS payment_method
         FROM customer_receipts cr
         JOIN customers c ON c.customer_id = cr.customer_id
-        WHERE cr.organization_id = %s
+        WHERE cr.organization_id = %s AND COALESCE(cr.status, 'Posted') <> 'Draft'
         ORDER BY cr.receipt_date DESC, cr.customer_receipt_id DESC
         LIMIT 15
     """, (org_id,))

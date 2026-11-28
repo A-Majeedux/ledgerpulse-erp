@@ -82,6 +82,16 @@
 {% endblock %}
 
 {% block content %}
+{% if (receipt[21] or 'Posted')|lower == 'draft' %}
+<div class="draft-banner">DRAFT — NOT POSTED — NOT A VALID VOUCHER</div>
+<style>
+  .draft-banner {
+    border: 2px dashed #b42318; color: #b42318; text-align: center;
+    font-size: 12px; font-weight: bold; letter-spacing: .12em;
+    padding: 6px; margin-bottom: 14px;
+  }
+</style>
+{% endif %}
 <div class="title-block">
   <div class="doc-main-title">{{ doc_title }}</div>
   <div class="doc-sub-number">Voucher No: {{ voucher_num }}</div>

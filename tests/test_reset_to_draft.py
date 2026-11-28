@@ -290,7 +290,7 @@ class ResetToDraftTests(unittest.TestCase):
         conn = self.db()
         cursor = conn.cursor()
         cursor.execute("INSERT INTO customer_receipts (organization_id, customer_id, amount, receipt_date, "
-                       "voucher_no, deposit_to_account_id) VALUES (%s, %s, 400, '2026-09-05', 'CPV/1', %s) "
+                       "voucher_no, deposit_to_account_id, status) VALUES (%s, %s, 400, '2026-09-05', 'CPV/1', %s, 'Posted') "
                        "RETURNING customer_receipt_id",
                        (self.org_id, self.customer_id, self.accounts["1100"]))
         receipt_id = cursor.fetchone()[0]

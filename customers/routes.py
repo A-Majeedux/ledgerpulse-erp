@@ -13,7 +13,7 @@ from core.money import to_decimal, money_round
 from customers.services import (
     format_amount,
     AGEING_BUCKETS, PROVINCE_OPTIONS, REGISTRATION_OPTIONS,
-    account_statement, apply_receipt_to_invoices, bucket_totals, credit_status,
+    account_statement, apply_receipt_to_invoices, bucket_totals, check_allocations, credit_status,
     customer_ageing, customer_open_invoices as open_invoices_for_customer,
     open_invoices, receipt_allocations, unmatch_receipt_from_invoice,
     CONTACT_TEXT_FIELDS, LIST_COLUMNS, NAME_MAX_LENGTH, NATURE_OF_SUPPLY_OPTIONS, TEXT_FIELDS,
@@ -26,6 +26,9 @@ from customers.services import (
     PAYMENT_METHOD_OPTIONS, PAYMENT_TYPE_OPTIONS, give_receipt_a_voucher_number,
     ADDRESS_TYPE_OPTIONS, list_vendors_for_link, linked_vendor, partner_ledger, amount_in_words,
     clean_date as clean_receipt_date,
+    draft_allocations_of, draft_allocations_planned, planned_allocations,
+    post_receipt, reset_receipt_to_draft,
+    receipt_is_draft,
 )
 
 bp = Blueprint("customers", __name__, url_prefix="/customers")
@@ -544,18 +547,21 @@ def customer_receipts_list():
     # the money that came in by cheque (the Cheques tab of his screen).
     tab = (request.args.get("tab") or "receipts").strip().lower()
     # The search bar. A receipt has no draft/posted of its own - the money is in
-    # the books the moment it is saved - so the status box is not offered here.
+    # the books the moment it is posted - so the register shows which is which
+    # and the search bar can filter on it.
     search = read_search(request)
     clauses, params = search_filters(
         search,
         text_columns=["cr.voucher_no", "cr.memo", "c.name", "cr.payment_type",
                       "cr.payment_method", "cr.cheque_no", "cr.cheque_bank"],
+        status_column="cr.status",
         date_column="cr.receipt_date",
         partner_column="c.name",
     )
     sql = """
         SELECT cr.customer_receipt_id, c.name, cr.amount, cr.receipt_date, cr.has_wht,
-               cr.voucher_no, cr.payment_method, cr.payment_type, cr.cheque_no, cr.cheque_date
+               cr.voucher_no, cr.payment_method, cr.payment_type, cr.cheque_no, cr.cheque_date,
+               COALESCE(cr.status, 'Posted') AS status
         FROM customer_receipts cr JOIN customers c ON c.customer_id = cr.customer_id
         WHERE cr.organization_id = %s
     """
@@ -724,13 +730,30 @@ def new_customer_receipt():
             "label": f"Receipt from {customer_name}", "debit": 0, "credit": gross_amount,
         })
 
+        # Which invoices this money is meant to settle. Optional: a receipt that
+        # settles nothing is still a real receipt (an unapplied credit). Nothing
+        # is applied yet - a draft moves no invoice - so the matches are kept
+        # beside it and made when it is posted.
+        invoice_ids = request.form.getlist("invoice_id[]")
+        alloc_amounts = request.form.getlist("alloc_amount[]")
+        wanted = []
+        for index, invoice_id in enumerate(invoice_ids):
+            amount = alloc_amounts[index] if index < len(alloc_amounts) else ""
+            if invoice_id and (amount or "").strip():
+                wanted.append((invoice_id, amount))
+
         try:
+            # The plan is checked as it is saved, so a draft can never carry a
+            # match that posting would refuse - the same rules answer both
+            # questions (customers/services.py, check_allocations).
+            check_allocations(cursor, org_id, customer_id, gross_amount, wanted)
+
             journal_header_id = create_journal_entry(
                 cursor, organization_id=org_id,
                 reference=f"Customer Receipt - {customer_name}",
                 accounting_date=request.form["receipt_date"],
                 journal_name=journal_name,
-                lines=je_lines, source_type="CustomerReceipt", auto_post=True,
+                lines=je_lines, source_type="CustomerReceipt", auto_post=False,
             )
 
             cursor.execute("""
@@ -738,8 +761,10 @@ def new_customer_receipt():
                     (organization_id, customer_id, amount, receipt_date, memo,
                      deposit_to_account_id, has_wht, wht_rate, wht_amount, journal_header_id,
                      payment_type, journal_name, payment_method,
-                     cheque_no, cheque_bank, cheque_date)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                     cheque_no, cheque_bank, cheque_date,
+                     status, draft_allocations)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                        'Draft', %s)
                 RETURNING customer_receipt_id
             """, (
                 org_id, customer_id, gross_amount, request.form["receipt_date"],
@@ -747,6 +772,7 @@ def new_customer_receipt():
                 has_wht, wht_rate, wht_amount, journal_header_id,
                 payment_type, journal_name, payment_method,
                 cheque_no, cheque_bank, cheque_date,
+                draft_allocations_of(wanted),
             ))
             customer_receipt_id = cursor.fetchone()[0]
             # The journal entry now points back at the document that wrote it,
@@ -758,24 +784,10 @@ def new_customer_receipt():
             give_receipt_a_voucher_number(
                 cursor, org_id, customer_receipt_id, request.form["receipt_date"])
 
-            # Which invoices this money settles. Optional: a receipt that
-            # settles nothing is still a real receipt (an unapplied credit),
-            # and the invoices it names get their still-due figure written
-            # back from the allocations themselves.
-            invoice_ids = request.form.getlist("invoice_id[]")
-            alloc_amounts = request.form.getlist("alloc_amount[]")
-            wanted = []
-            for index, invoice_id in enumerate(invoice_ids):
-                amount = alloc_amounts[index] if index < len(alloc_amounts) else ""
-                if invoice_id and (amount or "").strip():
-                    wanted.append((invoice_id, amount))
-            apply_receipt_to_invoices(
-                cursor, org_id, customer_receipt_id, customer_id, gross_amount, wanted)
-
             from core import audit
             audit.ensure_schema(cursor)
             audit.note(cursor, org_id, "CustomerReceipt", customer_receipt_id, "Created",
-                       f"{payment_method} receipt of {gross_amount} from {customer_name}")
+                       f"{payment_method} receipt of {gross_amount} from {customer_name} (draft)")
             conn.commit()
         except (UnbalancedEntryError, ValueError) as error:
             conn.rollback()
@@ -792,6 +804,8 @@ def new_customer_receipt():
 
         cursor.close()
         conn.close()
+        flash("Saved as a draft. Nothing has moved in the books yet - post it when it is right.",
+              "success")
         return redirect(url_for("customers.customer_receipt_detail", customer_receipt_id=customer_receipt_id))
 
     # "Copy to a new receipt": the form is opened from an existing receipt, with
@@ -852,13 +866,19 @@ def delete_customer_receipt(customer_receipt_id):
     conn = get_conn()
     cursor = conn.cursor()
     try:
-        cursor.execute("SELECT voucher_no, journal_header_id FROM customer_receipts "
+        cursor.execute("SELECT voucher_no, journal_header_id, status FROM customer_receipts "
                        "WHERE customer_receipt_id = %s AND organization_id = %s",
                        (customer_receipt_id, org_id))
         row = cursor.fetchone()
         if not row:
             abort(404)
-        voucher_no, journal_header_id = row
+        voucher_no, journal_header_id, status = row
+        if not receipt_is_draft(status):
+            conn.rollback()
+            flash(f"{voucher_no or 'That receipt'} is posted. Reset it to a draft before deleting it.",
+                  "error")
+            return redirect(url_for("customers.customer_receipt_detail",
+                                    customer_receipt_id=customer_receipt_id))
         cursor.execute("SELECT COUNT(*) FROM customer_receipt_allocations WHERE customer_receipt_id = %s",
                        (customer_receipt_id,))
         matched = cursor.fetchone()[0]
@@ -921,7 +941,8 @@ def customer_receipt_detail(customer_receipt_id):
                coa.name, cr.has_wht, cr.wht_rate, cr.wht_amount, cr.journal_header_id,
                cr.voucher_no, cr.payment_type, cr.journal_name, cr.payment_method,
                cr.cheque_no, cr.cheque_bank, cr.cheque_date,
-               c.customer_no, c.ntn, c.strn, c.phone, c.email, c.address, c.city, c.province
+               c.customer_no, c.ntn, c.strn, c.phone, c.email, c.address, c.city, c.province,
+               cr.status, cr.posted_at, cr.draft_allocations
         FROM customer_receipts cr
         JOIN customers c ON c.customer_id = cr.customer_id
         JOIN chart_of_accounts coa ON coa.account_id = cr.deposit_to_account_id
@@ -932,9 +953,14 @@ def customer_receipt_detail(customer_receipt_id):
         cursor.close()
         conn.close()
         abort(404)
+    # A draft has made no matches yet, so what it is *meant* to settle is read
+    # from its own note of intent; what it has actually settled is read from the
+    # allocations, which only posting ever writes.
+    is_draft = receipt_is_draft(receipt[25])
     allocations = receipt_allocations(cursor, org_id, customer_receipt_id)
-    unapplied = money_round(to_decimal(receipt[2] or 0)
-                            - sum((row["amount"] for row in allocations), Decimal("0")))
+    planned = planned_allocations(cursor, org_id, customer_receipt_id) if is_draft else []
+    applied_total = sum((row["amount"] for row in allocations), Decimal("0"))
+    unapplied = money_round(to_decimal(receipt[2] or 0) - applied_total)
 
     # The trail: the customer, the entry this receipt wrote, and each invoice the
     # money was matched to - every one of them a link, so a receipt can be read
@@ -960,10 +986,71 @@ def customer_receipt_detail(customer_receipt_id):
         history=audit_history(org_id, "CustomerReceipt", customer_receipt_id),
         receipt=receipt, allocations=allocations, unapplied=unapplied, trail=trail,
         customer_id=customer_id,
-        menu=build_menu("customer_receipt", customer_receipt_id, status="Posted",
+        status=receipt[25], is_draft=is_draft, planned=planned,
+        planned_total=sum((row["amount"] for row in planned), Decimal("0")),
+        menu=build_menu("customer_receipt", customer_receipt_id,
+                        status="Draft" if is_draft else "Posted",
                         user_id=current_user_id(), organization_id=org_id,
                         extra={"has_allocations": bool(allocations)}),
     )
+
+
+@bp.route("/receipts/<int:customer_receipt_id>/post", methods=["POST"])
+@require_organization
+@require_permission("sales.post")
+def post_customer_receipt(customer_receipt_id):
+    """Post a draft receipt: its entry and its matches move together."""
+    org_id = current_organization_id()
+    conn = get_conn()
+    cursor = conn.cursor()
+    try:
+        from core import audit
+        voucher_no, applied = post_receipt(cursor, org_id, customer_receipt_id,
+                                           user_id=current_user_id())
+        audit.ensure_schema(cursor)
+        placed = len(applied or [])
+        audit.note(cursor, org_id, "CustomerReceipt", customer_receipt_id, "Posted",
+                   "Posted to the books" + (f", matched to {placed} invoice"
+                                            f"{'' if placed == 1 else 's'}" if placed else ""))
+        conn.commit()
+        flash(f"{voucher_no or 'The receipt'} is posted"
+              + (f", and matched to {placed} invoice{'' if placed == 1 else 's'}." if placed else ".")
+              , "success")
+    except ValueError as error:
+        conn.rollback()
+        flash(str(error), "error")
+    finally:
+        cursor.close()
+        conn.close()
+    return redirect(url_for("customers.customer_receipt_detail",
+                            customer_receipt_id=customer_receipt_id))
+
+
+@bp.route("/receipts/<int:customer_receipt_id>/reset-to-draft", methods=["POST"])
+@require_organization
+@require_permission("sales.post")
+def reset_customer_receipt(customer_receipt_id):
+    """Take a posted receipt back to a draft, and the money with it."""
+    org_id = current_organization_id()
+    conn = get_conn()
+    cursor = conn.cursor()
+    try:
+        from core import audit
+        voucher_no = reset_receipt_to_draft(cursor, org_id, customer_receipt_id)
+        audit.ensure_schema(cursor)
+        audit.note(cursor, org_id, "CustomerReceipt", customer_receipt_id, "Reset",
+                   "Back to a draft: the entry and the matches are undone")
+        conn.commit()
+        flash(f"{voucher_no or 'The receipt'} is a draft again: its entry no longer counts and "
+              f"the invoices it was matched to owe what they owed.", "success")
+    except ValueError as error:
+        conn.rollback()
+        flash(str(error), "error")
+    finally:
+        cursor.close()
+        conn.close()
+    return redirect(url_for("customers.customer_receipt_detail",
+                            customer_receipt_id=customer_receipt_id))
 
 
 @bp.route("/receipts/<int:customer_receipt_id>/unmatch/<int:sales_invoice_id>", methods=["POST"])
@@ -1070,7 +1157,7 @@ def customer_receipt_print(customer_receipt_id):
                coa.name, cr.has_wht, cr.wht_rate, cr.wht_amount, cr.journal_header_id,
                cr.voucher_no, cr.payment_type, cr.journal_name, cr.payment_method,
                cr.cheque_no, cr.cheque_bank, cr.cheque_date,
-               c.address, c.city, c.ntn, c.phone
+               c.address, c.city, c.ntn, c.phone, cr.status
         FROM customer_receipts cr
         JOIN customers c ON c.customer_id = cr.customer_id
         JOIN chart_of_accounts coa ON coa.account_id = cr.deposit_to_account_id

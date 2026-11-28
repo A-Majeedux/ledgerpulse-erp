@@ -31,6 +31,7 @@ WHERE THE RULES COME FROM
     yet. Both are small and live here; if another module ever needs the same
     checks, this is the place they can be lifted out of.
 """
+import json as _json
 import re
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -1043,8 +1044,11 @@ def customer_totals(cursor, organization_id, customer_id):
     """, (organization_id, customer_id))
     posted_count, invoice_count, invoiced, sales = cursor.fetchone()
 
+    # Only a posted receipt is money received: a draft sits beside the books
+    # until somebody posts it, and counting it here would overstate his credit.
     cursor.execute("SELECT COALESCE(SUM(amount), 0) FROM customer_receipts "
-                   "WHERE organization_id = %s AND customer_id = %s", (organization_id, customer_id))
+                   "WHERE organization_id = %s AND customer_id = %s "
+                   "AND COALESCE(status, 'Posted') <> 'Draft'", (organization_id, customer_id))
     received = cursor.fetchone()[0]
 
     # How much of those posted invoices the receipts have been matched to. A
@@ -1302,13 +1306,46 @@ def unmatch_receipt_from_invoice(cursor, organization_id, customer_receipt_id, s
     return invoice_no, money_round(amount or 0)
 
 
-def apply_receipt_to_invoices(cursor, organization_id, customer_receipt_id, customer_id,
-                              receipt_amount, wanted):
-    """Match a receipt to the invoices it settles.
+def check_one_invoice(cursor, organization_id, customer_id, invoice_id, amount):
+    """The rules one invoice-by-invoice match must meet, and nothing written.
 
-    `wanted` is a list of (invoice_id, amount) as typed. Every line is checked
-    before anything is written, so a receipt is either applied completely or
-    not at all, and the message says which invoice is at fault:
+    Read-only on purpose: the same check answers both "may this draft say it
+    settles that invoice?" (when it is saved) and "may this money go there?"
+    (when it is posted), so the two can never drift apart.
+    """
+    cursor.execute("""
+        SELECT invoice.customer_id, invoice.status, invoice.invoice_no,
+               COALESCE(SUM(line.total), 0)
+        FROM sales_invoices invoice
+        LEFT JOIN sales_invoice_lines line ON line.sales_invoice_id = invoice.sales_invoice_id
+        WHERE invoice.sales_invoice_id = %s AND invoice.organization_id = %s
+        GROUP BY invoice.sales_invoice_id, invoice.customer_id, invoice.status, invoice.invoice_no
+    """, (invoice_id, organization_id))
+    found = cursor.fetchone()
+    if not found:
+        raise ValueError("That invoice is not one of this company's invoices.")
+    owner_id, status, invoice_no, invoice_total_raw = found
+    if int(owner_id) != int(customer_id):
+        raise ValueError("Invoice %s belongs to another customer." % (invoice_no or invoice_id))
+    if status != "Posted":
+        raise ValueError("Invoice %s is still a draft, so money cannot be applied to it yet."
+                         % (invoice_no or invoice_id))
+    remaining = money_round(money_round(invoice_total_raw or 0) - invoice_paid(cursor, invoice_id))
+    if remaining <= 0:
+        raise ValueError("Invoice %s is already settled." % (invoice_no or invoice_id))
+    if amount > remaining:
+        raise ValueError(
+            "Invoice %s still owes %s, so %s cannot be applied to it."
+            % (invoice_no or invoice_id, format_amount(remaining), format_amount(amount)))
+    return invoice_no
+
+
+def check_allocations(cursor, organization_id, customer_id, receipt_amount, wanted):
+    """Every rule a list of matches must meet, checked before anything is written.
+
+    `wanted` is a list of (invoice_id, amount) as typed. Returns the list that
+    will be written once it is clean - a receipt is either applied completely
+    or not at all, and the message says which invoice is at fault:
 
       - the invoice must belong to this company and this customer
       - it must be posted, and not already settled in full
@@ -1318,7 +1355,7 @@ def apply_receipt_to_invoices(cursor, organization_id, customer_receipt_id, cust
     """
     receipt_amount = money_round(receipt_amount or 0)
     cleaned = []
-    for invoice_id, raw_amount in wanted:
+    for invoice_id, raw_amount in wanted or []:
         if not invoice_id:
             continue
         try:
@@ -1339,6 +1376,26 @@ def apply_receipt_to_invoices(cursor, organization_id, customer_receipt_id, cust
             "Lower the amounts so they do not add up to more than the receipt."
             % (format_amount(receipt_amount), format_amount(total_applied)))
 
+    # Two lines naming the same invoice count against the same balance, so each
+    # check is made for the running total, not just the line on its own.
+    running = {}
+    for invoice_id, amount in cleaned:
+        running[invoice_id] = money_round(running.get(invoice_id, Decimal("0")) + amount)
+        check_one_invoice(cursor, organization_id, customer_id, invoice_id, running[invoice_id])
+    return cleaned
+
+
+def apply_receipt_to_invoices(cursor, organization_id, customer_receipt_id, customer_id,
+                              receipt_amount, wanted):
+    """Match a receipt to the invoices it settles (customers/services.py rules).
+
+    Every line is checked before anything is written, so a receipt is either
+    applied completely or not at all - see check_allocations().
+    """
+    cleaned = check_allocations(cursor, organization_id, customer_id, receipt_amount, wanted)
+    if not cleaned:
+        return []
+
     cursor.execute("SELECT customer_id FROM customer_receipts WHERE customer_receipt_id = %s "
                    "AND organization_id = %s", (customer_receipt_id, organization_id))
     row = cursor.fetchone()
@@ -1348,30 +1405,10 @@ def apply_receipt_to_invoices(cursor, organization_id, customer_receipt_id, cust
     applied = []
     for invoice_id, amount in cleaned:
         cursor.execute("""
-            SELECT invoice.customer_id, invoice.status, invoice.invoice_no,
-                   COALESCE(SUM(line.total), 0)
-            FROM sales_invoices invoice
-            LEFT JOIN sales_invoice_lines line ON line.sales_invoice_id = invoice.sales_invoice_id
-            WHERE invoice.sales_invoice_id = %s AND invoice.organization_id = %s
-            GROUP BY invoice.sales_invoice_id, invoice.customer_id, invoice.status, invoice.invoice_no
+            SELECT invoice_no FROM sales_invoices
+            WHERE sales_invoice_id = %s AND organization_id = %s
         """, (invoice_id, organization_id))
-        found = cursor.fetchone()
-        if not found:
-            raise ValueError("That invoice is not one of this company's invoices.")
-        owner_id, status, invoice_no, invoice_total_raw = found
-        if int(owner_id) != int(customer_id):
-            raise ValueError("Invoice %s belongs to another customer." % (invoice_no or invoice_id))
-        if status != "Posted":
-            raise ValueError("Invoice %s is still a draft, so money cannot be applied to it yet."
-                             % (invoice_no or invoice_id))
-        remaining = money_round(money_round(invoice_total_raw or 0) - invoice_paid(cursor, invoice_id))
-        if remaining <= 0:
-            raise ValueError("Invoice %s is already settled." % (invoice_no or invoice_id))
-        if amount > remaining:
-            raise ValueError(
-                "Invoice %s still owes %s, so %s cannot be applied to it."
-                % (invoice_no or invoice_id, format_amount(remaining), format_amount(amount)))
-
+        invoice_no = (cursor.fetchone() or [None])[0]
         cursor.execute("""
             INSERT INTO customer_receipt_allocations
                 (customer_receipt_id, sales_invoice_id, allocated_amount)
@@ -1517,20 +1554,27 @@ def customer_ageing(cursor, organization_id, as_of=None):
     return rows, totals
 
 
-def _receipt_row(receipt_id, receipt_date, amount, memo):
+def _receipt_row(receipt_id, receipt_date, amount, memo, voucher_no=None, status=None):
     return {
         "receipt_id": receipt_id,
+        "voucher_no": voucher_no,
         "date_text": format_date(receipt_date),
         "amount": money_round(amount or 0),
         "amount_text": format_amount(amount),
         "memo": memo,
+        "status": status or "Posted",
+        "is_draft": (status or "").strip().lower() == "draft",
     }
 
 
 def list_customer_receipts(cursor, organization_id, customer_id):
-    """The money received from the customer, newest first."""
+    """The money received from the customer, newest first.
+
+    A draft is listed too, marked as one: it is a real document the customer is
+    being given, it just is not money in the books yet.
+    """
     cursor.execute("""
-        SELECT customer_receipt_id, receipt_date, amount, memo
+        SELECT customer_receipt_id, receipt_date, amount, memo, status, voucher_no
         FROM customer_receipts
         WHERE organization_id = %s AND customer_id = %s
         ORDER BY receipt_date DESC, customer_receipt_id DESC
@@ -1756,6 +1800,7 @@ def partner_ledger(cursor, organization_id, customer_id, start_date=None, end_da
                'Receipt' AS kind, 0 AS debit, receipt.amount AS credit
         FROM customer_receipts receipt
         WHERE receipt.organization_id = %s AND receipt.customer_id = %s
+          AND COALESCE(receipt.status, 'Posted') <> 'Draft'
     """
     params = [organization_id, customer_id, organization_id, customer_id]
     # `when` is a reserved word in Postgres, so the column is called tx_date.
@@ -1908,3 +1953,147 @@ def amount_in_words(value, currency="Rupees", subunit="Paisa"):
     if negative:
         text = "Minus " + text
     return text + " Only"
+
+
+# ---------------------------------------------------------------------
+# A receipt is a draft before it is a receipt (Round 25)
+#
+# Saving a receipt used to post it: the entry, the invoice balances and the
+# customer's outstanding all moved before anyone had read the figure back. A
+# receipt is now written as a draft, with the invoices it is *meant* to settle
+# kept beside it, and posting is what moves the money. What a draft intends to
+# settle lives in `draft_allocations`; the allocations table itself only ever
+# holds money that has actually moved, so nothing else in the system needs to
+# know that drafts exist.
+# ---------------------------------------------------------------------
+def draft_allocations_of(wanted):
+    """The matches a draft is meant to make, as the text the column stores."""
+    pairs = []
+    for invoice_id, amount in wanted or []:
+        pairs.append([int(invoice_id), str(money_round(amount or 0))])
+    return _json.dumps(pairs)
+
+
+def draft_allocations_planned(receipt_row_draft_allocations):
+    """Read a draft's intended matches back as (invoice_id, amount) pairs."""
+    try:
+        pairs = _json.loads(receipt_row_draft_allocations or "[]")
+    except (TypeError, ValueError):
+        return []
+    out = []
+    for pair in pairs:
+        try:
+            out.append((int(pair[0]), to_decimal(pair[1])))
+        except (TypeError, ValueError, IndexError):
+            continue
+    return out
+
+
+def post_receipt(cursor, organization_id, customer_receipt_id, user_id=None):
+    """Post a draft receipt: its entry and its matches move together.
+
+    Returns (voucher number, the rows apply_receipt_to_invoices returns). The
+    caller owns the transaction: if a match is refused, nothing of this is kept.
+    """
+    from accounting.services import post_journal_entry
+
+    cursor.execute("""
+        SELECT amount, customer_id, status, journal_header_id, voucher_no, draft_allocations
+        FROM customer_receipts
+        WHERE customer_receipt_id = %s AND organization_id = %s
+        FOR UPDATE
+    """, (customer_receipt_id, organization_id))
+    row = cursor.fetchone()
+    if not row:
+        raise ValueError("That receipt is not one of this company's.")
+    amount, customer_id, status, journal_header_id, voucher_no, planned = row
+    if (status or "").strip().lower() != "draft":
+        raise ValueError("%s is already posted." % (voucher_no or "That receipt"))
+
+    if journal_header_id:
+        post_journal_entry(cursor, journal_header_id)
+
+    applied = apply_receipt_to_invoices(
+        cursor, organization_id, customer_receipt_id, customer_id, amount,
+        draft_allocations_planned(planned))
+
+    cursor.execute("""
+        UPDATE customer_receipts
+        SET status = 'Posted', posted_at = CURRENT_TIMESTAMP, posted_by = %s
+        WHERE customer_receipt_id = %s
+    """, (user_id, customer_receipt_id))
+    return voucher_no, applied
+
+
+def reset_receipt_to_draft(cursor, organization_id, customer_receipt_id):
+    """Take a posted receipt back to a draft, and the money with it.
+
+    The matches come off first - so the invoices it settled owe what they owed
+    again - and then the entry it wrote stops counting. What it was meant to
+    settle is kept, so posting it again settles exactly the same invoices.
+    """
+    from accounting.services import set_linked_entry_to_draft
+
+    cursor.execute("""
+        SELECT status, journal_header_id, voucher_no
+        FROM customer_receipts
+        WHERE customer_receipt_id = %s AND organization_id = %s
+        FOR UPDATE
+    """, (customer_receipt_id, organization_id))
+    row = cursor.fetchone()
+    if not row:
+        raise ValueError("That receipt is not one of this company's.")
+    status, journal_header_id, voucher_no = row
+    if (status or "").strip().lower() == "draft":
+        raise ValueError("%s is already a draft." % (voucher_no or "That receipt"))
+
+    # Which invoices were settled, so each one owes what it owed again.
+    cursor.execute("SELECT sales_invoice_id FROM customer_receipt_allocations "
+                   "WHERE customer_receipt_id = %s", (customer_receipt_id,))
+    settled = [row[0] for row in cursor.fetchall()]
+    cursor.execute("DELETE FROM customer_receipt_allocations WHERE customer_receipt_id = %s",
+                   (customer_receipt_id,))
+    for invoice_id in settled:
+        refresh_invoice_balance(cursor, invoice_id)
+    if journal_header_id:
+        set_linked_entry_to_draft(cursor, organization_id, journal_header_id)
+    cursor.execute("""
+        UPDATE customer_receipts
+        SET status = 'Draft', posted_at = NULL, posted_by = NULL
+        WHERE customer_receipt_id = %s
+    """, (customer_receipt_id,))
+    return voucher_no
+
+
+def planned_allocations(cursor, organization_id, customer_receipt_id):
+    """What a draft receipt is *meant* to settle, in the same shape as the real
+    allocations, so the page can show it without pretending the money moved."""
+    cursor.execute("""
+        SELECT draft_allocations FROM customer_receipts
+        WHERE customer_receipt_id = %s AND organization_id = %s
+    """, (customer_receipt_id, organization_id))
+    row = cursor.fetchone()
+    if not row:
+        return []
+    out = []
+    for invoice_id, amount in draft_allocations_planned(row[0]):
+        cursor.execute("""
+            SELECT invoice_no, invoice_date FROM sales_invoices
+            WHERE sales_invoice_id = %s AND organization_id = %s
+        """, (invoice_id, organization_id))
+        invoice = cursor.fetchone()
+        if not invoice:
+            continue
+        out.append({
+            "invoice_id": invoice_id,
+            "invoice_no": invoice[0],
+            "amount": money_round(amount),
+            "amount_text": format_amount(amount),
+            "date_text": format_date(invoice[1]),
+            "planned": True,
+        })
+    return out
+
+
+def receipt_is_draft(receipt_row_status):
+    return (receipt_row_status or "").strip().lower() == "draft"

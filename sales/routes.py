@@ -839,6 +839,7 @@ def sales_invoice_detail(sales_invoice_id):
                              WHERE a.customer_receipt_id = receipt.customer_receipt_id), 0) AS applied
             FROM customer_receipts receipt
             WHERE receipt.organization_id = %s AND receipt.customer_id = %s
+              AND COALESCE(receipt.status, 'Posted') <> 'Draft'
             ORDER BY receipt.receipt_date, receipt.customer_receipt_id
         """, (org_id, customer_id))
         unapplied_receipts = []
@@ -908,11 +909,15 @@ def apply_receipt_to_invoice(sales_invoice_id):
             flash("Choose a receipt and type an amount bigger than zero.", "error")
             return redirect(url_for("sales.sales_invoice_detail", sales_invoice_id=sales_invoice_id))
 
-        cursor.execute("SELECT customer_id, amount, voucher_no FROM customer_receipts "
+        cursor.execute("SELECT customer_id, amount, voucher_no, status FROM customer_receipts "
                        "WHERE customer_receipt_id = %s AND organization_id = %s", (receipt_id, org_id))
         receipt = cursor.fetchone()
         if not receipt:
             abort(404)
+        if (receipt[3] or "").strip().lower() == "draft":
+            flash(f"{receipt[2] or 'That receipt'} is a draft, so its money is not in the books yet. "
+                  f"Post it first, then match it.", "error")
+            return redirect(url_for("sales.sales_invoice_detail", sales_invoice_id=sales_invoice_id))
         if int(receipt[0]) != int(customer_id):
             flash("That receipt belongs to another customer.", "error")
             return redirect(url_for("sales.sales_invoice_detail", sales_invoice_id=sales_invoice_id))
