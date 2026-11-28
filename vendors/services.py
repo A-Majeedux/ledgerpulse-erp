@@ -3,7 +3,9 @@ The rules the Purchases screens follow, kept out of the pages so they can be
 checked on their own.
 """
 
-from core.money import to_decimal
+import json as _json
+
+from core.money import money_round, to_decimal
 
 
 
@@ -245,3 +247,212 @@ def insert_bill_line(cursor, vendor_bill_id, line, order):
           line["total"], order, line["product_id"], line["line_kind"], line["unit"],
           line["discount_percent"], line["discount_amount"], line["tax_rate_id"],
           line["tax_amount"], line["asset_life_years"]))
+
+
+# ---------------------------------------------------------------------------
+# A vendor payment is a draft until it is posted (Round 25, WP2)
+#
+# The same life a customer receipt has, mirrored: saving writes the entry as a
+# draft and keeps the bills the money is meant to settle, posting settles them,
+# resetting takes them back. Both halves of the bill rule live here so the
+# screen that saves a draft cannot disagree with the one that posts it.
+# ---------------------------------------------------------------------------
+def pack_plan(wanted):
+    """The bills a draft payment is meant to settle, as the text the column stores."""
+    return _json.dumps([[int(bill_id), str(money_round(amount or 0))]
+                        for bill_id, amount in wanted or []])
+
+
+def unpack_plan(text):
+    """Read a draft's intended matches back as (bill_id, amount) pairs."""
+    try:
+        pairs = _json.loads(text or "[]")
+    except (TypeError, ValueError):
+        return []
+    out = []
+    for pair in pairs:
+        try:
+            out.append((int(pair[0]), to_decimal(pair[1])))
+        except (TypeError, ValueError, IndexError):
+            continue
+    return out
+
+
+def payment_is_draft(status):
+    return (status or "").strip().lower() == "draft"
+
+
+def check_bill_allocations(cursor, organization_id, vendor_id, payment_amount, wanted):
+    """Every rule a list of matches must meet, checked before anything is written.
+
+    `wanted` is [(bill_id, amount)]. Returns the cleaned list:
+
+      - the bill must be this company's and this vendor's, and not a draft;
+      - the amount must be more than zero and not more than the bill still owes;
+      - the matches together must not be more than the payment is for
+        (withholding tax still settles the bill - it goes to the tax office
+        instead of to the vendor, not nowhere).
+    """
+    payment_amount = money_round(payment_amount or 0)
+    cleaned = []
+    for bill_id, raw_amount in wanted or []:
+        if not bill_id:
+            continue
+        try:
+            amount = money_round(raw_amount or 0)
+        except (TypeError, ValueError):
+            raise ValueError("One of the amounts applied to a bill is not a number.")
+        if amount <= 0:
+            continue
+        cleaned.append((int(bill_id), amount))
+
+    if not cleaned:
+        return []
+
+    total = money_round(sum((amount for _, amount in cleaned), to_decimal(0)))
+    if total > payment_amount:
+        raise ValueError(
+            f"A payment of {money_round(payment_amount)} cannot settle {money_round(total)} "
+            "of bills - raise the amount first.")
+
+    running = {}
+    for bill_id, amount in cleaned:
+        running[bill_id] = money_round(running.get(bill_id, to_decimal(0)) + amount)
+        cursor.execute("""
+            SELECT bill_number, vendor_id, status, amount_due, COALESCE(paid_amount, 0)
+            FROM vendor_bills WHERE vendor_bill_id = %s AND organization_id = %s
+        """, (bill_id, organization_id))
+        bill = cursor.fetchone()
+        if not bill:
+            raise ValueError("That bill is not one of this company's.")
+        bill_number, owner_id, status, amount_due, paid = bill
+        if vendor_id and int(owner_id) != int(vendor_id):
+            raise ValueError(f"Bill {bill_number or bill_id} belongs to another vendor.")
+        if (status or "").strip().lower() == "draft":
+            raise ValueError(f"Bill {bill_number or bill_id} is still a draft, so it cannot be paid yet.")
+        owing = money_round(to_decimal(amount_due or 0) - to_decimal(paid or 0))
+        if owing <= 0:
+            raise ValueError(f"Bill {bill_number or bill_id} is already settled.")
+        if running[bill_id] > owing:
+            raise ValueError(
+                f"Bill {bill_number or bill_id} still owes {money_round(owing)}; "
+                f"a payment of {money_round(running[bill_id])} cannot be matched to it.")
+    return cleaned
+
+
+def apply_payment_to_bills(cursor, organization_id, vendor_payment_id, vendor_id,
+                           payment_amount, wanted):
+    """Settle the bills a payment settles: the rows and the bills' own figures."""
+    cleaned = check_bill_allocations(cursor, organization_id, vendor_id, payment_amount, wanted)
+    if not cleaned:
+        return []
+    applied = []
+    for bill_id, amount in cleaned:
+        cursor.execute("""
+            INSERT INTO vendor_payment_allocations (vendor_payment_id, vendor_bill_id, allocated_amount)
+            VALUES (%s, %s, %s)
+        """, (vendor_payment_id, bill_id, amount))
+        cursor.execute("""
+            UPDATE vendor_bills SET paid_amount = COALESCE(paid_amount, 0) + %s,
+            status = CASE WHEN COALESCE(paid_amount, 0) + %s >= amount_due THEN 'Paid' ELSE status END
+            WHERE vendor_bill_id = %s
+        """, (amount, amount, bill_id))
+        applied.append({"bill_id": bill_id, "amount": amount})
+    return applied
+
+
+def release_bills_of_payment(cursor, vendor_payment_id):
+    """Take a payment's matches off the bills again, and put the bills back."""
+    cursor.execute("SELECT vendor_bill_id, allocated_amount FROM vendor_payment_allocations "
+                   "WHERE vendor_payment_id = %s", (vendor_payment_id,))
+    rows = cursor.fetchall()
+    for bill_id, amount in rows:
+        cursor.execute("""
+            UPDATE vendor_bills SET paid_amount = GREATEST(COALESCE(paid_amount, 0) - %s, 0),
+            status = CASE WHEN GREATEST(COALESCE(paid_amount, 0) - %s, 0) >= amount_due THEN 'Paid'
+                          ELSE 'Posted' END
+            WHERE vendor_bill_id = %s
+        """, (amount, amount, bill_id))
+    cursor.execute("DELETE FROM vendor_payment_allocations WHERE vendor_payment_id = %s",
+                   (vendor_payment_id,))
+    return rows
+
+
+def post_payment(cursor, organization_id, vendor_payment_id, user_id=None):
+    """Post a draft payment: its entry and the bills it settles move together."""
+    from accounting.services import post_journal_entry
+
+    cursor.execute("""
+        SELECT amount, vendor_id, status, journal_header_id, voucher_number, draft_allocations
+        FROM vendor_payments
+        WHERE vendor_payment_id = %s AND organization_id = %s
+        FOR UPDATE
+    """, (vendor_payment_id, organization_id))
+    row = cursor.fetchone()
+    if not row:
+        raise ValueError("That payment is not one of this company's.")
+    amount, vendor_id, status, journal_header_id, voucher_number, planned = row
+    if not payment_is_draft(status):
+        raise ValueError(f"{voucher_number or 'That payment'} is already posted.")
+
+    if journal_header_id:
+        post_journal_entry(cursor, journal_header_id)
+    applied = apply_payment_to_bills(cursor, organization_id, vendor_payment_id, vendor_id,
+                                     amount, unpack_plan(planned))
+    cursor.execute("""
+        UPDATE vendor_payments
+        SET status = 'Posted', posted_at = CURRENT_TIMESTAMP, posted_by = %s
+        WHERE vendor_payment_id = %s
+    """, (user_id, vendor_payment_id))
+    return voucher_number, applied
+
+
+def reset_payment_to_draft(cursor, organization_id, vendor_payment_id):
+    """Take a posted payment back to a draft, and the bills with it."""
+    from accounting.services import set_linked_entry_to_draft
+
+    cursor.execute("""
+        SELECT status, journal_header_id, voucher_number
+        FROM vendor_payments
+        WHERE vendor_payment_id = %s AND organization_id = %s
+        FOR UPDATE
+    """, (vendor_payment_id, organization_id))
+    row = cursor.fetchone()
+    if not row:
+        raise ValueError("That payment is not one of this company's.")
+    status, journal_header_id, voucher_number = row
+    if payment_is_draft(status):
+        raise ValueError(f"{voucher_number or 'That payment'} is already a draft.")
+
+    free = release_bills_of_payment(cursor, vendor_payment_id)
+    if journal_header_id:
+        set_linked_entry_to_draft(cursor, organization_id, journal_header_id)
+    cursor.execute("""
+        UPDATE vendor_payments
+        SET status = 'Draft', posted_at = NULL, posted_by = NULL
+        WHERE vendor_payment_id = %s
+    """, (vendor_payment_id,))
+    return voucher_number, free
+
+
+def planned_bills(cursor, organization_id, vendor_payment_id):
+    """What a draft payment is meant to settle, shaped like the real matches."""
+    cursor.execute("""
+        SELECT draft_allocations FROM vendor_payments
+        WHERE vendor_payment_id = %s AND organization_id = %s
+    """, (vendor_payment_id, organization_id))
+    row = cursor.fetchone()
+    if not row:
+        return []
+    out = []
+    for bill_id, amount in unpack_plan(row[0]):
+        cursor.execute("""
+            SELECT bill_number, bill_date FROM vendor_bills
+            WHERE vendor_bill_id = %s AND organization_id = %s
+        """, (bill_id, organization_id))
+        bill = cursor.fetchone()
+        if not bill:
+            continue
+        out.append({"bill_id": bill_id, "bill_number": bill[0], "bill_date": bill[1],
+                    "amount": money_round(amount), "planned": True})
+    return out

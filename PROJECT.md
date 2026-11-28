@@ -1674,3 +1674,45 @@ Suite: **405 passed** (104 subtests). Live on the demo company: a receipt saved 
 `Draft`, posted to `Posted` (entry posted, `posted_at` set), reset to `Draft` (entry draft, `posted_at`
 cleared, plan kept), deleted while a draft (receipt and its entry gone), with the receipt seeded before this
 round still reading `Posted`.
+
+## 43. Money going out is a draft too (Round 25, WP2)
+
+The mirror of WP1 on the purchases side. `vendor_payments.status` had existed from the beginning,
+defaulting to `Draft` and then written straight to `Paid` on save: the column was decoration, and a
+payment that was typed wrong was as final as a receipt used to be.
+
+**Schema** (`vendors/schema.py`), additive and idempotent: `posted_at`, `posted_by` and
+`draft_allocations` on `vendor_payments`. The state words become **Draft** and **Posted**; a payment
+written by the old code says `Paid` and is in the books, so the migration sets those to `Posted` -
+and any row still marked `Draft` whose journal entry is posted, since the old code posted it too. A
+draft written now has a *draft* entry, so re-running the migration never touches it.
+
+**A cheque number is now claimed at posting, not at saving.** The unique index became partial -
+`WHERE ... AND status <> 'Draft'` - so two drafts may be typed with the same number, a draft that is
+discarded holds nothing, and posting is the moment the number enters the books. The post route checks
+first and says which voucher already carries it.
+
+**Saving** writes the entry as a draft, keeps the bills it is meant to settle, and moves nothing; the
+same `check_bill_allocations()` that posting uses validates the plan then and there. It also refuses
+a **draft bill** now, which the customer side has always done for draft invoices - a bill that is not
+in the books has nothing to pay.
+
+**Posting** posts the entry and settles the bills in one transaction and stamps who and when.
+**Resetting** takes the matches off, subtracts them from each bill's paid figure, puts the bill back
+to `Posted`, sets the entry back to draft, and keeps the plan. **Deleting** is a draft-only action
+with the route refusing a posted payment. All three sit in `core/docmenu.py` with `vendors.post` on
+the menu item and the route.
+
+**What else changed to stay honest.** The vendor card's "paid" figure and the vendor partner ledger
+count posted payments only; the payment register reads Draft/Posted (it used to show a *draft* pill
+saying "Paid" for every payment in the books - the pill was keyed to the wrong word); a draft voucher
+prints with the DRAFT watermark and the banner across the top; and the form says **Save as draft**.
+
+The schema-boot step also dropped and rebuilt the cheque index, which is safe (it is derived) but
+means the boot touches that table - `DROP INDEX IF EXISTS` then `CREATE UNIQUE INDEX` on every start,
+on a table with a handful of rows.
+
+Suite: **419 passed** (104 subtests). Live on the demo company: three payments seeded before this
+round read `Posted` (migrated from `Paid`), a new one saved as `Draft` with a draft entry, printed
+with the draft banner, posted to `Posted` (entry posted), reset back to `Draft`, and deleted while a
+draft - leaving the register as it was.

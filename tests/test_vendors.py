@@ -294,7 +294,11 @@ class LedgerPulseVendorsTests(unittest.TestCase):
         self.assertEqual(lines_dict["1010"][1], Decimal("19000.00")) # Cr Bank
 
     def test_4_duplicate_cheque_blocking(self):
-        """Test a duplicate cheque number on the same bank is blocked."""
+        """A cheque number is taken from the books when the payment is posted.
+
+        Two drafts may be typed with the same number - a draft holds no cheque -
+        but the second one cannot join them in the books.
+        """
         self.login_session(self.client)
         conn = get_conn()
         cursor = conn.cursor()
@@ -318,8 +322,20 @@ class LedgerPulseVendorsTests(unittest.TestCase):
         }, follow_redirects=True)
         self.assertEqual(resp1.status_code, 200)
 
-        # Second payment with same cheque number on same bank
-        resp2 = self.client.post("/vendors/payments/new", data={
+        # the first payment has to be in the books for its cheque to be taken
+        conn = get_conn()
+        cursor = conn.cursor()
+        cursor.execute("SELECT vendor_payment_id FROM vendor_payments WHERE organization_id = %s "
+                       "ORDER BY vendor_payment_id DESC", (self.org_id,))
+        first_id = cursor.fetchone()[0]
+        conn.commit()
+        cursor.close()
+        conn.close()
+        self.client.post(f"/vendors/payments/{first_id}/post", data={"csrf_token": "test-csrf"})
+
+        # Second payment with same cheque number on same bank: it saves as a
+        # draft, and is refused when it tries to claim the cheque.
+        self.client.post("/vendors/payments/new", data={
             "csrf_token": "test-csrf",
             "vendor_id": vendor_id,
             "paid_from_account_id": bank_id,
@@ -328,7 +344,17 @@ class LedgerPulseVendorsTests(unittest.TestCase):
             "payment_method": "Cheque",
             "cheque_number": "CHQ-999001"
         }, follow_redirects=True)
-        self.assertIn("already been used", resp2.get_data(as_text=True))
+        conn = get_conn()
+        cursor = conn.cursor()
+        cursor.execute("SELECT vendor_payment_id FROM vendor_payments WHERE organization_id = %s "
+                       "ORDER BY vendor_payment_id DESC", (self.org_id,))
+        second_id = cursor.fetchone()[0]
+        conn.commit()
+        cursor.close()
+        conn.close()
+        resp2 = self.client.post(f"/vendors/payments/{second_id}/post",
+                                 data={"csrf_token": "test-csrf"}, follow_redirects=True)
+        self.assertIn("already in the books", resp2.get_data(as_text=True))
 
     def test_5_credit_note_reverses_bill(self):
         """Test a posted credit note reverses the bill entry."""
@@ -422,7 +448,8 @@ class LedgerPulseVendorsTests(unittest.TestCase):
         cursor.close()
         conn.close()
 
-        # Create bill for 5000
+        # Create bill for 5000 and post it - a draft bill cannot be paid, the
+        # same way a draft invoice cannot take money.
         self.client.post("/vendors/bills/new", data={
             "csrf_token": "test-csrf", "vendor_id": vendor_id, "bill_date": "2026-11-02",
             "label[]": "Service", "account_id[]": expense_acc_id, "quantity[]": "1", "rate[]": "5000.00", "total[]": "5000.00"
@@ -432,10 +459,13 @@ class LedgerPulseVendorsTests(unittest.TestCase):
         cursor = conn.cursor()
         cursor.execute("SELECT vendor_bill_id FROM vendor_bills WHERE vendor_id = %s", (vendor_id,))
         bill_id = cursor.fetchone()[0]
+        conn.commit()
         cursor.close()
         conn.close()
+        self.client.post(f"/vendors/bills/{bill_id}/post", data={"csrf_token": "test-csrf"})
 
-        # Pay and allocate 5000 against bill_id
+        # Pay and allocate 5000 against bill_id, then post it: a draft payment
+        # settles nothing until it is in the books.
         self.client.post("/vendors/payments/new", data={
             "csrf_token": "test-csrf",
             "vendor_id": vendor_id,
@@ -445,6 +475,16 @@ class LedgerPulseVendorsTests(unittest.TestCase):
             "bill_id[]": str(bill_id),
             "alloc_amount[]": "5000.00"
         }, follow_redirects=True)
+
+        conn = get_conn()
+        cursor = conn.cursor()
+        cursor.execute("SELECT vendor_payment_id FROM vendor_payments WHERE organization_id = %s "
+                       "ORDER BY vendor_payment_id DESC", (self.org_id,))
+        payment_id = cursor.fetchone()[0]
+        conn.commit()
+        cursor.close()
+        conn.close()
+        self.client.post(f"/vendors/payments/{payment_id}/post", data={"csrf_token": "test-csrf"})
 
         conn = get_conn()
         cursor = conn.cursor()

@@ -20,13 +20,14 @@
     </h1>
     <p class="lp-page-subtitle">
       {{ payment[2] }} · {{ payment[4]|fmt_date }} · paid by {{ method }}
+      {% if is_draft %} · <span style="color:var(--lp-text-muted);">a draft: nothing in the books has moved yet</span>{% endif %}
     </p>
   </div>
   <div class="lp-page-actions">
-    {% if payment[14] == 'Posted' %}
-      <span class="lp-pill posted" style="font-size:14px; padding:6px 14px;">Posted</span>
+    {% if is_draft %}
+      <span class="lp-pill draft" style="font-size:14px; padding:6px 14px;">Draft</span>
     {% else %}
-      <span class="lp-pill draft" style="font-size:14px; padding:6px 14px;">{{ payment[14] }}</span>
+      <span class="lp-pill posted" style="font-size:14px; padding:6px 14px;">Posted</span>
     {% endif %}
     <a href="{{ url_for('vendors.vendor_payment_print', vendor_payment_id=payment[0]) }}"
        class="lp-btn sm" target="_blank" rel="noopener">Print</a>
@@ -119,11 +120,46 @@
     {# ---- what it settles ---------------------------------------------- #}
     <section class="lp-doc-card">
       <header>
-        <h2>Bills this payment settles</h2>
-        <span class="lp-doc-card-note">{{ allocations|length }} bill{{ '' if allocations|length == 1 else 's' }}</span>
+        <h2>{% if is_draft %}Bills this draft will settle{% else %}Bills this payment settles{% endif %}</h2>
+        <span class="lp-doc-card-note">
+          {{ (planned if is_draft else allocations)|length }}
+          bill{{ '' if (planned if is_draft else allocations)|length == 1 else 's' }}
+        </span>
       </header>
-      <div class="body{% if allocations %} tight{% endif %}">
-        {% if allocations %}
+      <div class="body{% if (planned if is_draft else allocations) %} tight{% endif %}">
+        {% if is_draft %}
+          {% if planned %}
+          <table class="lp-table">
+            <thead><tr><th>Bill number</th><th>Bill date</th><th class="amount">Will apply</th></tr></thead>
+            <tbody>
+              {% for row in planned %}
+              <tr>
+                <td><a href="{{ url_for('vendors.vendor_bill_detail', vendor_bill_id=row.bill_id) }}">{{ row.bill_number or ('#' ~ row.bill_id) }}</a></td>
+                <td>{{ row.bill_date|fmt_date }}</td>
+                <td class="amount">{{ active_currency|default('PKR') }} {{ (row.amount)|money }}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+          <div style="display:flex; justify-content:flex-end; padding:14px 16px;">
+            <div class="lp-doc-totals">
+              <table>
+                <tr><th>Payment total</th><td>{{ active_currency|default('PKR') }} {{ (gross)|money }}</td></tr>
+                <tr><th>Marked to settle</th><td>{{ active_currency|default('PKR') }} {{ (planned_total)|money }}</td></tr>
+                <tr class="grand"><th>Will stay unapplied</th><td>{{ active_currency|default('PKR') }} {{ (gross - planned_total)|money }}</td></tr>
+              </table>
+            </div>
+          </div>
+          <p style="margin:12px 16px; font-size:12.5px; color:var(--lp-text-muted);">
+            Posting this payment is what puts these matches through. Until then the bills owe what they owed.
+          </p>
+          {% else %}
+          <p style="margin:0; font-size:13px; color:var(--lp-text-muted);">
+            Nothing is marked to be settled, so posting this payment will leave the whole amount as an
+            unapplied payment on {{ payment[2] }}'s account.
+          </p>
+          {% endif %}
+        {% elif allocations %}
         <table class="lp-table">
           <thead><tr><th>Bill number</th><th>Bill date</th><th class="amount">Allocated</th></tr></thead>
           <tbody>

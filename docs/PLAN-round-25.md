@@ -73,7 +73,7 @@ no Post/Reset and gets 403 on the routes; an audit row is written for each trans
 
 ---
 
-## WP2 — Draft → Post for vendor payments
+## WP2 — Draft → Post for vendor payments  ✅ **built**
 
 **Why.** `vendor_payments.status` exists, defaults to `Draft`, and is written straight to `Paid` on
 save: the column is decoration, and the same typo problem applies to money going out.

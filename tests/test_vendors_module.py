@@ -226,10 +226,25 @@ class _OneCompany(unittest.TestCase):
             "payment_method": "Manual", "bill_id[]": bill_id, "alloc_amount[]": "1000.00",
         }, follow_redirects=True)
         self.assertIn("Voucher", response.get_data(as_text=True))
+        # it is a draft until it is posted, and the bill does not move before that
+        self.assertEqual(self.bill_state(bill_id)[0], "Posted")
+        payment_id = self.latest_payment()
+        self.client.post(f"/vendors/payments/{payment_id}/post", data={"csrf_token": "test-csrf"})
         status, amount_due, paid = self.bill_state(bill_id)
         self.assertEqual(status, "Paid")
         self.assertEqual(D(str(paid)), D("1000.00"))
         self.assertEqual(D(str(amount_due)), D("1000.00"))   # what the bill was for
+
+    def latest_payment(self):
+        from core.db import get_conn
+        conn = get_conn()
+        cursor = conn.cursor()
+        cursor.execute("SELECT vendor_payment_id FROM vendor_payments WHERE organization_id = %s "
+                       "ORDER BY vendor_payment_id DESC", (self.org_id,))
+        payment_id = cursor.fetchone()[0]
+        cursor.close()
+        conn.close()
+        return payment_id
 
     def test_a_payment_cannot_be_matched_past_what_the_bill_owes(self):
         bill_id = self.make_bill(total="1000.00")

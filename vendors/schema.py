@@ -169,11 +169,35 @@ def ensure_schema(cursor):
     cursor.execute("ALTER TABLE vendor_payments ADD COLUMN IF NOT EXISTS wht_amount NUMERIC(14, 2) DEFAULT 0")
     cursor.execute("ALTER TABLE vendor_payments ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'Draft'")
     cursor.execute("ALTER TABLE vendor_payments ADD COLUMN IF NOT EXISTS journal_header_id INTEGER REFERENCES journal_headers(journal_header_id)")
+    # A payment is a draft until somebody posts it, like every other document:
+    # who posted it and when, and the bills it is *meant* to settle (kept beside
+    # it until posting actually settles them).
+    cursor.execute("ALTER TABLE vendor_payments ADD COLUMN IF NOT EXISTS posted_at TIMESTAMP")
+    cursor.execute("ALTER TABLE vendor_payments ADD COLUMN IF NOT EXISTS posted_by INTEGER REFERENCES users(user_id)")
+    cursor.execute("ALTER TABLE vendor_payments ADD COLUMN IF NOT EXISTS draft_allocations TEXT")
 
+    # The state words are Draft and Posted now. A payment written by the old
+    # code says 'Paid' and IS in the books - it is posted. A row that still says
+    # 'Draft' but whose entry is posted was written by the same old code, so it
+    # is posted too. A new draft has a DRAFT entry, so it is never touched.
+    cursor.execute("UPDATE vendor_payments SET status = 'Posted' WHERE status = 'Paid'")
     cursor.execute("""
-        CREATE UNIQUE INDEX IF NOT EXISTS uq_vendor_payment_cheque
+        UPDATE vendor_payments payment SET status = 'Posted'
+        WHERE (payment.status IS NULL OR payment.status = 'Draft')
+          AND EXISTS (SELECT 1 FROM journal_headers entry
+                      WHERE entry.journal_header_id = payment.journal_header_id
+                        AND entry.status = 'Posted')
+    """)
+    cursor.execute("ALTER TABLE vendor_payments ALTER COLUMN status SET DEFAULT 'Draft'")
+
+    # A cheque number must not be used twice *in the books*. While a payment is
+    # a draft it holds no cheque, so two drafts may be typed with the same one
+    # and only posting decides - which is what this partial index says.
+    cursor.execute("DROP INDEX IF EXISTS uq_vendor_payment_cheque")
+    cursor.execute("""
+        CREATE UNIQUE INDEX uq_vendor_payment_cheque
         ON vendor_payments (paid_from_account_id, cheque_number)
-        WHERE cheque_number IS NOT NULL AND cheque_number != ''
+        WHERE cheque_number IS NOT NULL AND cheque_number != '' AND status <> 'Draft'
     """)
 
     # Payment Allocations against Bills

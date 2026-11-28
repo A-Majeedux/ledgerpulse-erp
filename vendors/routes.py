@@ -26,7 +26,9 @@ from core.money import to_decimal, money_round
 from vendors.landed_cost import (BASIS_LABELS, landed_unit_cost_by_product, normalise_basis,
                                  split_landed_cost)
 from vendors.services import (bill_posting_lines, duplicate_vendor_bill, insert_bill_line,
-                             replace_vendor_bill, reset_vendor_bill_to_draft)
+                             replace_vendor_bill, reset_vendor_bill_to_draft,
+                             check_bill_allocations, pack_plan, planned_bills, payment_is_draft,
+                             post_payment, reset_payment_to_draft, unpack_plan)
 from core.docmenu import build_menu
 from core.searchbar import read_search, search_filters, and_clauses, describe, suggest
 from auth.services import require_permission, current_user_id
@@ -472,7 +474,11 @@ def vendor_detail(vendor_id):
     """, (vendor_id,))
     total_billed = cursor.fetchone()[0]
 
-    cursor.execute("SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM vendor_payments WHERE vendor_id = %s", (vendor_id,))
+    # What the vendor has been paid is money that has moved, so a draft payment
+    # is counted as a document, not as money.
+    cursor.execute("SELECT COUNT(*), COALESCE(SUM(amount) FILTER "
+                   "(WHERE status <> 'Draft'), 0) FROM vendor_payments "
+                   "WHERE vendor_id = %s AND organization_id = %s", (vendor_id, org_id))
     payment_count, total_paid = cursor.fetchone()
 
     cursor.execute("""
@@ -1620,21 +1626,31 @@ def new_vendor_payment():
             "label": f"Payment to {vendor_name} ({voucher_number})", "debit": 0, "credit": net_amount,
         })
 
-        try:
-            if cheque_number:
-                cursor.execute("""
-                    SELECT 1 FROM vendor_payments
-                    WHERE paid_from_account_id = %s AND cheque_number = %s
-                """, (paid_from_account_id, cheque_number))
-                if cursor.fetchone():
-                    raise ValueError(f"Cheque number {cheque_number} has already been used for this bank account.")
+        # Which bills this money is meant to settle. Optional: a payment that
+        # settles nothing is still a real payment (an unapplied amount on the
+        # vendor's account). Nothing is applied yet - a draft settles nothing -
+        # so the matches are kept beside it and made when it is posted.
+        bill_ids = request.form.getlist("bill_id[]")
+        alloc_amounts = request.form.getlist("alloc_amount[]")
+        wanted = []
+        for index, bill_id in enumerate(bill_ids):
+            amount = alloc_amounts[index] if index < len(alloc_amounts) else ""
+            if bill_id and (amount or "").strip():
+                wanted.append((bill_id, amount))
 
+        try:
+            # The plan is checked as it is saved, by the same rules posting
+            # uses, so a draft can never carry a match that posting would refuse.
+            check_bill_allocations(cursor, org_id, vendor_id, base_amount, wanted)
+
+            # A cheque number is only taken from the books when the payment is
+            # posted: a draft that is never used must not hold one.
             jh_id = create_journal_entry(
                 cursor, organization_id=org_id,
                 reference=f"Vendor Payment {voucher_number} - {vendor_name}",
                 accounting_date=request.form["payment_date"],
                 journal_name="Vendor Payments",
-                lines=je_lines, source_type="VendorPayment", auto_post=True,
+                lines=je_lines, source_type="VendorPayment", auto_post=False,
             )
 
             cursor.execute("""
@@ -1642,8 +1658,8 @@ def new_vendor_payment():
                     (organization_id, vendor_id, amount, payment_date, voucher_number, memo,
                      paid_from_account_id, payment_method, cheque_number, cheque_date,
                      lc_reference, vendor_bank_account, has_wht, wht_rate, wht_amount,
-                     status, journal_header_id)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'Paid', %s)
+                     status, journal_header_id, draft_allocations)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'Draft', %s, %s)
                 RETURNING vendor_payment_id
             """, (
                 org_id, vendor_id, base_amount, request.form["payment_date"], voucher_number,
@@ -1651,52 +1667,17 @@ def new_vendor_payment():
                 payment_method, cheque_number, cheque_date,
                 request.form.get("lc_reference", "").strip() or None,
                 request.form.get("vendor_bank_account", "").strip() or None,
-                has_wht, wht_rate, wht_amount, jh_id,
+                has_wht, wht_rate, wht_amount, jh_id, pack_plan(wanted),
             ))
             payment_id = cursor.fetchone()[0]
-
-            # Optional allocation against bills if bill_id(s) submitted
-            bill_ids = request.form.getlist("bill_id[]")
-            alloc_amounts = request.form.getlist("alloc_amount[]")
-            for i in range(len(bill_ids)):
-                if bill_ids[i] and alloc_amounts[i]:
-                    b_id = int(bill_ids[i])
-                    a_amt = to_decimal(alloc_amounts[i])
-                    if a_amt > 0:
-                        # A bill cannot be paid past what it still owes - the rest
-                        # would be money handed over with nothing behind it.
-                        cursor.execute("""
-                            SELECT bill_number, amount_due - COALESCE(paid_amount, 0)
-                            FROM vendor_bills WHERE vendor_bill_id = %s AND organization_id = %s
-                            FOR UPDATE
-                        """, (b_id, org_id))
-                        owing = cursor.fetchone()
-                        if not owing:
-                            raise ValueError("That bill is not one of this company's.")
-                        if a_amt > to_decimal(owing[1]):
-                            raise ValueError(
-                                f"Bill {owing[0]} still owes {money_round(owing[1])}; "
-                                f"a payment of {money_round(a_amt)} cannot be matched to it.")
-                        # Compared against the gross: withholding tax is still
-                        # money that settles the bill - it goes to the tax office
-                        # instead of to the vendor, not nowhere.
-                        if a_amt > base_amount:
-                            raise ValueError(
-                                f"A payment of {money_round(base_amount)} cannot settle {money_round(a_amt)} "
-                                "of a bill - raise the amount first.")
-                        cursor.execute("""
-                            INSERT INTO vendor_payment_allocations (vendor_payment_id, vendor_bill_id, allocated_amount)
-                            VALUES (%s, %s, %s)
-                        """, (payment_id, b_id, a_amt))
-                        cursor.execute("""
-                            UPDATE vendor_bills SET paid_amount = COALESCE(paid_amount, 0) + %s,
-                            status = CASE WHEN COALESCE(paid_amount, 0) + %s >= amount_due THEN 'Paid' ELSE status END
-                            WHERE vendor_bill_id = %s
-                        """, (a_amt, a_amt, b_id))
+            cursor.execute("UPDATE journal_headers SET source_id = %s "
+                           "WHERE journal_header_id = %s AND source_id IS NULL",
+                           (payment_id, jh_id))
 
             audit.ensure_schema(cursor)
-            audit.note(cursor, org_id, "VendorPayment", payment_id, "Paid",
-                       f"{payment_method} payment {voucher_number} of {base_amount} to {vendor_name}")
+            audit.note(cursor, org_id, "VendorPayment", payment_id, "Created",
+                       f"{payment_method} payment {voucher_number} of {base_amount} to "
+                       f"{vendor_name} (draft)")
             conn.commit()
         except (UnbalancedEntryError, ValueError) as err:
             conn.rollback()
@@ -1711,6 +1692,8 @@ def new_vendor_payment():
 
         cursor.close()
         conn.close()
+        flash("Saved as a draft. Nothing has moved in the books yet - post it when it is right.",
+              "success")
         return redirect(url_for("vendors.vendor_payment_detail", vendor_payment_id=payment_id))
 
     # ?bill_id= comes from a bill's own "Pay" button: the vendor, the amount and
@@ -1777,6 +1760,10 @@ def vendor_payment_detail(vendor_payment_id):
         WHERE vpa.vendor_payment_id = %s
     """, (vendor_payment_id,))
     allocations = cursor.fetchall()
+    # A draft has made no matches yet, so what it is *meant* to settle is read
+    # from its own note of intent.
+    is_draft = payment_is_draft(payment[14] if payment else None)
+    planned = planned_bills(cursor, org_id, vendor_payment_id) if is_draft else []
 
     trail = []
     if payment:
@@ -1796,34 +1783,108 @@ def vendor_payment_detail(vendor_payment_id):
         abort(404)
     applied_total = sum((to_decimal(row[3] or 0) for row in allocations), to_decimal(0))
     return render_template("vendors/vendor_payment_detail.html", payment=payment, allocations=allocations,
-                           applied_total=applied_total,
+                           applied_total=applied_total, is_draft=is_draft, planned=planned,
+                           planned_total=sum((row["amount"] for row in planned), to_decimal(0)),
                            history=audit.history(org_id, "VendorPayment", vendor_payment_id),
                            trail=trail,
-                           menu=build_menu("vendor_payment", vendor_payment_id, status=payment[14],
-                                           user_id=current_user_id(), organization_id=org_id,
-                                           extra={"has_allocations": bool(allocations)}))
+                           menu=build_menu("vendor_payment", vendor_payment_id,
+                                           status="Draft" if is_draft else "Posted",
+                                           user_id=current_user_id(), organization_id=org_id))
+
+
+@bp.route("/payments/<int:vendor_payment_id>/post", methods=["POST"])
+@require_organization
+@require_permission("vendors.post")
+def post_vendor_payment(vendor_payment_id):
+    """Post a draft payment: its entry and the bills it settles move together."""
+    org_id = current_organization_id()
+    conn = get_conn()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT cheque_number, paid_from_account_id FROM vendor_payments "
+                       "WHERE vendor_payment_id = %s AND organization_id = %s",
+                       (vendor_payment_id, org_id))
+        row = cursor.fetchone()
+        if not row:
+            abort(404)
+        cheque_number, account_id = row
+        if cheque_number:
+            # The books may hold a cheque number only once. While the payment
+            # was a draft it held nothing; posting is when it is claimed.
+            cursor.execute("""
+                SELECT voucher_number FROM vendor_payments
+                WHERE paid_from_account_id = %s AND cheque_number = %s
+                  AND status <> 'Draft' AND vendor_payment_id <> %s
+            """, (account_id, cheque_number, vendor_payment_id))
+            clash = cursor.fetchone()
+            if clash:
+                raise ValueError(
+                    f"Cheque number {cheque_number} is already in the books against "
+                    f"{clash[0] or 'another payment'} for this bank account.")
+
+        voucher_number, applied = post_payment(cursor, org_id, vendor_payment_id,
+                                               user_id=current_user_id())
+        audit.ensure_schema(cursor)
+        audit.note(cursor, org_id, "VendorPayment", vendor_payment_id, "Posted",
+                   "Posted to the books" + (f", matched to {len(applied)} bill"
+                                            f"{'' if len(applied) == 1 else 's'}" if applied else ""))
+        conn.commit()
+        flash(f"{voucher_number or 'The payment'} is posted"
+              + (f", and matched to {len(applied)} bill{'' if len(applied) == 1 else 's'}."
+                 if applied else "."), "success")
+    except ValueError as error:
+        conn.rollback()
+        flash(str(error), "error")
+    finally:
+        cursor.close()
+        conn.close()
+    return redirect(url_for("vendors.vendor_payment_detail", vendor_payment_id=vendor_payment_id))
+
+
+@bp.route("/payments/<int:vendor_payment_id>/reset-to-draft", methods=["POST"])
+@require_organization
+@require_permission("vendors.post")
+def reset_vendor_payment(vendor_payment_id):
+    """Take a posted payment back to a draft, and the bills with it."""
+    org_id = current_organization_id()
+    conn = get_conn()
+    cursor = conn.cursor()
+    try:
+        voucher_number, freed = reset_payment_to_draft(cursor, org_id, vendor_payment_id)
+        audit.ensure_schema(cursor)
+        audit.note(cursor, org_id, "VendorPayment", vendor_payment_id, "Reset",
+                   "Back to a draft: the entry and the matches are undone")
+        conn.commit()
+        flash(f"{voucher_number or 'The payment'} is a draft again: its entry no longer counts and "
+              f"the bills it settled owe what they owed.", "success")
+    except ValueError as error:
+        conn.rollback()
+        flash(str(error), "error")
+    finally:
+        cursor.close()
+        conn.close()
+    return redirect(url_for("vendors.vendor_payment_detail", vendor_payment_id=vendor_payment_id))
 
 
 @bp.route("/payments/<int:vendor_payment_id>/delete", methods=["POST"])
 @require_organization
 @require_permission("vendors.post")
 def delete_vendor_payment(vendor_payment_id):
-    """Delete a payment that settles no bill (a payment matched to a bill keeps it)."""
+    """Delete a payment while it is still a draft - no money has moved yet."""
     org_id = current_organization_id()
     conn = get_conn()
     cursor = conn.cursor()
     try:
-        cursor.execute("SELECT voucher_number, journal_header_id FROM vendor_payments "
+        cursor.execute("SELECT voucher_number, journal_header_id, status FROM vendor_payments "
                        "WHERE vendor_payment_id = %s AND organization_id = %s", (vendor_payment_id, org_id))
         row = cursor.fetchone()
         if not row:
             abort(404)
-        voucher_number, journal_header_id = row
-        cursor.execute("SELECT COUNT(*) FROM vendor_payment_allocations WHERE vendor_payment_id = %s",
-                       (vendor_payment_id,))
-        if cursor.fetchone()[0]:
+        voucher_number, journal_header_id, status = row
+        if not payment_is_draft(status):
             conn.rollback()
-            flash(f"{voucher_number or 'That payment'} is matched to a bill, so it cannot be deleted.", "error")
+            flash(f"{voucher_number or 'That payment'} is posted. Reset it to a draft before "
+                  f"deleting it.", "error")
             return redirect(url_for("vendors.vendor_payment_detail", vendor_payment_id=vendor_payment_id))
         if journal_header_id:
             cursor.execute("UPDATE vendor_payments SET journal_header_id = NULL WHERE vendor_payment_id = %s",
@@ -1895,7 +1956,7 @@ def vendor_payment_print(vendor_payment_id):
         SELECT vp.vendor_payment_id, vp.voucher_number, v.name, v.address, v.ntn,
                vp.amount, vp.payment_date, vp.memo, coa.name, vp.payment_method,
                vp.cheque_number, vp.cheque_date, vp.has_wht, vp.wht_rate, vp.wht_amount,
-               org.name, vp.lc_reference, vp.vendor_bank_account
+               org.name, vp.lc_reference, vp.vendor_bank_account, vp.status
         FROM vendor_payments vp
         JOIN vendors v ON v.vendor_id = vp.vendor_id
         JOIN chart_of_accounts coa ON coa.account_id = vp.paid_from_account_id
@@ -1919,7 +1980,8 @@ def vendor_payment_print(vendor_payment_id):
     conn.close()
 
     net_paid = to_decimal(payment[5]) - to_decimal(payment[14] or 0)
-    return render_template("vendors/print/vendor_payment_print.html", payment=payment, allocations=allocations, net_paid=net_paid)
+    return render_template("vendors/print/vendor_payment_print.html", payment=payment, allocations=allocations,
+                           net_paid=net_paid, is_draft=payment_is_draft(payment[18]))
 
 
 @bp.route("/payments/<int:vendor_payment_id>/journal-print")
@@ -2107,7 +2169,7 @@ def new_batch_vendor_payment():
                     INSERT INTO vendor_payments
                         (organization_id, vendor_id, amount, payment_date, voucher_number, memo,
                          paid_from_account_id, payment_method, status, journal_header_id)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, 'Manual', 'Paid', %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, 'Manual', 'Posted', %s)
                     RETURNING vendor_payment_id
                 """, (org_id, v_id, amt, request.form["payment_date"], v_num, memo or f"Batch {batch_number}", paid_from_account_id, jh_id))
                 vp_id = cursor.fetchone()[0]
@@ -2258,7 +2320,7 @@ def vendor_ledger():
         """
         query_payments = """
             SELECT payment_date as tx_date, voucher_number as ref, 'Payment' as type, 0 as debit, amount as credit
-            FROM vendor_payments WHERE vendor_id = %s AND organization_id = %s AND status = 'Paid'
+            FROM vendor_payments WHERE vendor_id = %s AND organization_id = %s AND status <> 'Draft'
         """
         # Combine UNION ALL ordered by date
         combined_query = f"""

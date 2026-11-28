@@ -141,11 +141,24 @@ ACTIONS = {
          "url": "/vendors/payments/{id}/print", "post": False},
         {"key": "print_journal", "label": "Print its journal entry", "icon": "i-journal",
          "url": "/vendors/payments/{id}/journal-print", "post": False},
-        {"key": "delete", "label": "Delete this payment", "icon": "i-trash",
+        {"key": "post", "label": "Post this payment", "icon": "i-check",
+         "url": "/vendors/payments/{id}/post", "post": True, "permission": "vendors.post",
+         "draft_only": True,
+         "confirm": "Post this payment? Its entry goes into the books and the bills it names are "
+                    "settled by it.",
+         "blocked_note": "This payment is already posted."},
+        {"key": "reset", "label": "Reset to draft (to correct it)", "icon": "i-arrow-up",
+         "url": "/vendors/payments/{id}/reset-to-draft", "post": True,
+         "permission": "vendors.post", "posted_only": True,
+         "confirm": "Reset this payment to a draft? Its entry stops counting in the books and the "
+                    "bills it settled owe what they owed again.",
+         "blocked_note": "Only a posted payment can be reset."},
+        {"key": "delete", "label": "Delete this draft", "icon": "i-trash",
          "url": "/vendors/payments/{id}/delete", "post": True, "permission": "vendors.post",
-         "tone": "danger", "blocked_by": "has_allocations",
-         "blocked_note": "Matched to a bill - it cannot be deleted.",
-         "confirm": "Delete this payment? Its journal entry is removed from the books."},
+         "draft_only": True, "tone": "danger",
+         "blocked_note": "A posted payment cannot be deleted - reset it to a draft first.",
+         "confirm": "Delete this draft payment? Its draft journal entry goes with it, and no money "
+                    "was ever in the books."},
     ],
 }
 

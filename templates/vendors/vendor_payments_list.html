@@ -36,7 +36,10 @@
         <td class="amount">{{ (p[2])|money }}</td>
         <td>{{ p[4] }}</td>
         <td>{% if p[5] %}<span class="lp-pill posted">Yes</span>{% else %}—{% endif %}</td>
-        <td><span class="lp-pill {{ 'posted' if p[6] == 'Paid' else 'draft' }}">{{ p[6] }}</span></td>
+        <td>
+          {% if (p[6] or 'Posted') == 'Draft' %}<span class="lp-pill draft">Draft</span>
+          {% else %}<span class="lp-pill posted">Posted</span>{% endif %}
+        </td>
       </tr>
       {% else %}
       <tr>

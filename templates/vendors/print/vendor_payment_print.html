@@ -1,5 +1,6 @@
 {% extends "vendors/print/_print_base.html" %}
-{% set is_draft = false %}
+{# `is_draft` comes from vendors/routes.py: a draft voucher says so across the
+   top, and the print frame lays its DRAFT watermark behind the page. #}
 {% set voucher_num = payment[1] | safe_str %}
 {% set series_prefix = voucher_num.split('/')[0] if '/' in voucher_num else 'BPV' %}
 {% if series_prefix == 'CPV' %}
@@ -15,6 +16,16 @@
 {% block back_url %}{{ url_for('vendors.vendor_payment_detail', vendor_payment_id=payment[0]) }}{% endblock %}
 
 {% block content %}
+{% if is_draft %}
+<div class="draft-banner">DRAFT — NOT POSTED — NOT A VALID VOUCHER</div>
+<style>
+  .draft-banner {
+    border: 2px dashed #b42318; color: #b42318; text-align: center;
+    font-size: 12px; font-weight: bold; letter-spacing: .12em;
+    padding: 6px; margin-bottom: 14px;
+  }
+</style>
+{% endif %}
 <div class="title-block">
   <div class="doc-main-title">{{ doc_title }}</div>
   <div class="doc-sub-number">Voucher Number: {{ voucher_num }}</div>
