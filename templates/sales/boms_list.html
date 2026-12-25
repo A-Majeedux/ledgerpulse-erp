@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Bill of Materials{% endblock %}
+{% block active_nav %}products{% endblock %}
+{% block content %}
+<div class="lp-page-header">
+  <div>
+    <h1 class="lp-page-title">Bill of Materials</h1>
+    <p class="lp-page-subtitle">What each made product is built from, what a build costs, and how many the shelf allows.</p>
+  </div>
+  <div style="display:flex; gap:8px;">
+    <a href="{{ url_for('sales.assembly_orders_list') }}" class="lp-btn sm">Assembly orders</a>
+    {% if may('sales.create') %}
+      <a href="{{ url_for('sales.new_bom') }}" class="lp-btn primary sm">
+        <svg class="ico sm" aria-hidden="true"><use href="#i-plus"/></svg> New recipe
+      </a>
+    {% endif %}
+  </div>
+</div>
+
+<div class="lp-table-wrapper">
+  <table class="lp-table">
+    <thead>
+      <tr>
+        <th>Made product</th>
+        <th style="width:130px;">One build makes</th>
+        <th class="amount">Parts</th>
+        <th class="amount">Cost of a build</th>
+        <th class="amount">Cost per unit</th>
+        <th style="width:150px;">Can build now</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for bom in boms %}
+      <tr onclick="window.location='{{ url_for('sales.bom_detail', bom_id=bom.bom_id) }}'" style="cursor:pointer;">
+        <td>
+          <strong>{{ bom.name }}</strong>
+          {% if not bom.is_active %}<span class="lp-pill draft" style="margin-left:6px;">Off</span>{% endif %}
+        </td>
+        <td>{{ bom.output_quantity | fmt_qty_print }} {{ bom.unit }}</td>
+        <td class="amount">{{ bom.parts }}</td>
+        <td class="amount">{{ bom.cost|money }}</td>
+        <td class="amount"><strong>{{ bom.unit_cost|money }}</strong></td>
+        <td>
+          {% if bom.buildable > 0 %}
+            <span class="lp-pill posted">{{ bom.buildable }} build{{ '' if bom.buildable == 1 else 's' }}</span>
+          {% else %}
+            <span class="lp-pill draft">Not enough parts</span>
+          {% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6">
+        <div class="lp-empty-state">
+          No recipes yet. A recipe says what a made product needs, so building it can move the
+          parts out of stock and the finished goods in - at what they cost.
+        </div>
+      </td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% if without_recipe %}
+<p style="font-size:12.5px; color:var(--lp-text-muted); margin-top:14px;">
+  {{ without_recipe }} other product{{ '' if without_recipe == 1 else 's' }} in this company
+  {{ 'has' if without_recipe == 1 else 'have' }} no recipe - they are bought and sold as they are.
+</p>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+{% block title %}{{ recipe.bom.product_name }} — recipe{% endblock %}
+{% block active_nav %}products{% endblock %}
+{% block content %}
+<div class="lp-page-header">
+  <div>
+    <h1 class="lp-page-title">{{ recipe.bom.product_name }}</h1>
+    <p class="lp-page-subtitle">
+      One build makes {{ recipe.bom.output_quantity | fmt_qty_print }} {{ recipe.bom.product_unit }}
+      · {{ recipe.components|length }} component{{ '' if recipe.components|length == 1 else 's' }}
+    </p>
+  </div>
+  <div style="display:flex; gap:8px;">
+    <a href="{{ url_for('sales.boms_list') }}" class="lp-btn sm">All recipes</a>
+    {% if may('sales.create') %}
+      <a href="{{ url_for('sales.new_bom') }}" class="lp-btn sm">Replace this recipe</a>
+    {% endif %}
+  </div>
+</div>
+
+<div class="bom-layout">
+  <div>
+    <div class="lp-table-wrapper">
+      <table class="lp-table">
+        <thead>
+          <tr>
+            <th>Component</th>
+            <th class="amount">Per build</th>
+            <th class="amount">On hand</th>
+            <th class="amount">Average cost</th>
+            <th class="amount">Cost in a build</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for c in recipe.components %}
+          {% set short = c.per_build > c.on_hand %}
+          <tr>
+            <td>
+              <a href="{{ url_for('sales.product_stock', product_id=c.product_id) }}"
+                 style="font-weight:600; color:inherit;">{{ c.name }}</a>
+            </td>
+            <td class="amount">{{ c.per_build | fmt_qty_print }} {{ c.unit }}</td>
+            <td class="amount" style="color:{{ 'var(--lp-coral-text)' if short else 'inherit' }};">
+              {{ c.on_hand | fmt_qty_print }}
+              {% if short %}<br><span style="font-size:11px;">short for one build</span>{% endif %}
+            </td>
+            <td class="amount">{{ c.unit_cost|money }}</td>
+            <td class="amount">{{ (c.per_build * c.unit_cost)|money }}</td>
+          </tr>
+          {% endfor %}
+          <tr style="border-top:2px solid var(--lp-border);">
+            <td colspan="4" style="text-align:right; font-weight:600;">Cost of one build</td>
+            <td class="amount" style="font-weight:700;">{{ recipe.per_build|money }}</td>
+          </tr>
+          <tr>
+            <td colspan="4" style="text-align:right; font-weight:600;">Cost per finished unit</td>
+            <td class="amount" style="font-weight:700;">{{ recipe.unit|money }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="lp-card" style="margin-top:16px;">
+      <h3 style="margin:0 0 10px; font-size:13.5px;">Builds of this recipe</h3>
+      <div class="lp-table-wrapper" style="margin:0;">
+        <table class="lp-table">
+          <thead>
+            <tr>
+              <th style="width:120px;">Reference</th>
+              <th style="width:130px;">Date</th>
+              <th class="amount">Built</th>
+              <th class="amount">Cost</th>
+              <th style="width:110px;">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for order in orders %}
+            <tr onclick="window.location='{{ url_for('sales.assembly_order_detail', order_id=order[0]) }}'" style="cursor:pointer;">
+              <td style="font-family:monospace; font-weight:600;">{{ order[1] }}</td>
+              <td>{{ order[3].strftime('%d %b %Y') }}</td>
+              <td class="amount">{{ order[2] | fmt_qty_print }}</td>
+              <td class="amount">{{ order[5]|money }}</td>
+              <td>{% if order[4] == 'Posted' %}<span class="lp-pill posted">Posted</span>
+                  {% else %}<span class="lp-pill draft">Draft</span>{% endif %}</td>
+            </tr>
+            {% else %}
+            <tr><td colspan="5"><div class="lp-empty-state">Nothing has been built from this recipe yet.</div></td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <aside>
+    <div class="lp-card">
+      <h3 style="margin:0 0 6px; font-size:13.5px;">Build it</h3>
+      <p style="font-size:12.5px; color:var(--lp-text-muted); margin:0 0 12px; line-height:1.5;">
+        {% if can_build > 0 %}
+          The shelf has enough for <strong>{{ can_build }}</strong> build{{ '' if can_build == 1 else 's' }} right now.
+        {% else %}
+          The shelf cannot do one build: a component is short.
+        {% endif %}
+      </p>
+      {% if may('sales.create') %}
+      <form method="POST" action="{{ url_for('sales.new_assembly_order') }}">
+        {{ csrf_field() }}
+        <input type="hidden" name="bom_id" value="{{ recipe.bom.bom_id }}">
+        <input type="hidden" name="back" value="{{ url_for('sales.bom_detail', bom_id=recipe.bom.bom_id) }}">
+        <label style="display:block; font-size:12px; font-weight:600;">
+          How many finished units
+          <input type="number" step="0.001" min="0.001" name="quantity"
+                 value="{{ recipe.bom.output_quantity }}"
+                 style="display:block; width:100%; margin-top:5px; padding:8px 10px; border:1px solid var(--lp-border); border-radius:6px; font:inherit;">
+        </label>
+        <label style="display:block; font-size:12px; font-weight:600; margin-top:10px;">
+          Build date
+          <input type="date" name="order_date" value="{{ today }}"
+                 style="display:block; width:100%; margin-top:5px; padding:8px 10px; border:1px solid var(--lp-border); border-radius:6px; font:inherit;">
+        </label>
+        <button type="submit" class="lp-btn primary" style="margin-top:12px; width:100%;">Plan this build</button>
+      </form>
+      <p style="font-size:11.5px; color:var(--lp-text-muted); margin:10px 0 0; line-height:1.5;">
+        Planning writes a <strong>draft</strong>: nothing leaves the shelf until it is posted.
+      </p>
+      {% else %}
+      <p style="font-size:12px; color:var(--lp-text-muted); margin:0;">
+        You can read this recipe but not build from it.
+      </p>
+      {% endif %}
+    </div>
+
+    {% if short %}
+    <div class="lp-card" style="margin-top:16px;">
+      <h3 style="margin:0 0 8px; font-size:13.5px; color:var(--lp-coral-text);">Short of parts</h3>
+      <ul style="margin:0; padding-left:16px; font-size:12.5px; line-height:1.6;">
+        {% for s in short %}
+          <li>{{ s.name }}: needs {{ s.needed | fmt_qty_print }}, has {{ s.on_hand | fmt_qty_print }}
+            ({{ s.missing | fmt_qty_print }} {{ s.unit }} short)</li>
+        {% endfor %}
+      </ul>
+      <p style="font-size:11.5px; color:var(--lp-text-muted); margin:8px 0 0;">
+        Buy the parts on a vendor bill and post it; this page reads the shelf, not a promise.
+      </p>
+    </div>
+    {% endif %}
+  </aside>
+</div>
+
+<style>
+  .bom-layout { display:grid; grid-template-columns:minmax(0, 1fr) 300px; gap:16px; align-items:start; }
+  @media (max-width: 900px) { .bom-layout { grid-template-columns:1fr; } }
+</style>
+{% endblock %}

@@ -1778,3 +1778,58 @@ balance 20%) and a bagging line (units of production, 100,000 units); November's
 57,500 run posted - the van's book value fell to 3,542,500 - and December and
 January left as drafts, January carrying the bagging line's 4,000 units and its
 36,000 charge.
+
+## 45. Stock availability, and products made from other products (Round 25, WP4)
+
+Two things that belong together: what is on the shelf, said where somebody is
+about to sell it, and a recipe for the products that are built rather than
+bought.
+
+**Stock availability, where it is needed.**
+
+  * every product offered on an invoice line now carries its **On hand**, both
+    in the option itself (`Urea 50kg — 1,007 Bag on hand`) and as `data-on-hand`,
+    and the line says `Only 12 Units on hand — short by 3` the moment a quantity
+    passes what is there. A **warning, not a stop**: back orders are real, and
+    posting moves the stock either way;
+  * `products.reorder_level` is new, set on the product form. A product at or
+    below its level shows *Running low · reorder at 10* on its card, the products
+    screen offers a **Running low (N)** chip that filters to exactly those, and a
+    product nobody set a level for is **never** low - unmanaged is not urgent.
+
+**Bills of materials.** A recipe (`bom_headers` + `bom_components`) says what one
+build makes and what goes into it; one recipe per product, because two recipes
+for the same bag turns the assembly screen into a question. Its cost is not typed
+anywhere: it is the parts at their **average cost**, which is the same figure a
+sales invoice uses when goods leave. `sales/bom.py` refuses, in words, a build
+that produces nothing, a recipe with no parts, a product made of itself, and the
+same part named twice.
+
+**Assembly orders.** Plan a build (`MO-00001`) and it is a **draft**: nothing
+moves. Post it and the components leave stock at their average cost, the finished
+good arrives at what those components were worth, and the two are equal - so
+**the stock account's total does not change**; value is carried from parts to
+goods, not created. A test reads the stock account before and after and finds it
+identical to the cent, and another proves the finished good's own average cost
+becomes the build's unit cost, so the next sale prices it right. Costs are taken
+**at posting**, not at planning, so a price rise in between lands on the right
+side. Reset puts the parts back and takes the goods away; delete is draft-only;
+post/reset/delete are gated in `core/docmenu.py` and on the routes with
+`sales.post` / `sales.create`.
+
+**The shelf decides.** The recipe page says how many builds the shelf allows
+(floor of the tightest component) and, when one build is short, which part is
+missing and by how much - with a pointer that buying it on a vendor bill and
+posting it is what changes the answer. A shortage does **not** block planning:
+posting simply takes the shelf negative, which the product's stock page shows.
+
+Screens: **Bill of Materials** (`/sales/boms`, `/sales/boms/new`,
+`/sales/boms/<id>` with a build form), **Assembly Orders**
+(`/sales/assembly-orders` and the order page with its menu), both under Sales.
+
+Suite: **493 passed** (107 subtests), 31 new. Live on the demo company: a recipe
+for NP Blend 50-kg (60 Urea + 40 DAP per 100 bags) costed itself at 278,000 a
+build and 2,780 a bag, the shelf allowing 11 builds; planning MO-00001 moved
+nothing; posting took Urea 1,007 → 947 and DAP 440 → 400, brought 100 bags in,
+left the stock account at exactly the figure it had before, and the new product
+appeared under *Running low* at its reorder level.

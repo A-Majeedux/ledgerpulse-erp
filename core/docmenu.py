@@ -160,6 +160,27 @@ ACTIONS = {
          "confirm": "Delete this draft payment? Its draft journal entry goes with it, and no money "
                     "was ever in the books."},
     ],
+    # A build: the parts leave the shelf and the finished goods arrive when it
+    # is posted, and resetting puts both back.
+    "assembly_order": [
+        {"key": "post", "label": "Post this build", "icon": "i-check",
+         "url": "/sales/assembly-orders/{id}/post", "post": True, "permission": "sales.post",
+         "draft_only": True,
+         "confirm": "Post this build? Its components leave stock at their cost and the finished "
+                    "goods come in at what those components were worth.",
+         "blocked_note": "This build is already posted."},
+        {"key": "reset", "label": "Reset to draft (to correct it)", "icon": "i-arrow-up",
+         "url": "/sales/assembly-orders/{id}/reset-to-draft", "post": True,
+         "permission": "sales.post", "posted_only": True,
+         "confirm": "Reset this build to a draft? The components go back on the shelf and the "
+                    "finished goods leave stock again.",
+         "blocked_note": "Only a posted build can be reset."},
+        {"key": "delete", "label": "Delete this draft", "icon": "i-trash",
+         "url": "/sales/assembly-orders/{id}/delete", "post": True, "permission": "sales.create",
+         "draft_only": True, "tone": "danger",
+         "blocked_note": "A posted build cannot be deleted - reset it to a draft first.",
+         "confirm": "Delete this draft build? Nothing moved, so nothing changes in stock."},
+    ],
     # A month's depreciation. The charge is decided as a draft - every asset's
     # own rule is already known - and only posting it puts the month in the books.
     "depreciation_run": [

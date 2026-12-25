@@ -45,8 +45,11 @@ def _get_revenue_accounts(org_id):
 def _get_active_products(org_id):
     conn = get_conn()
     cursor = conn.cursor()
+    # On hand rides along with each product: the invoice form shows it beside
+    # the name and warns when more is being sold than is on the shelf.
     cursor.execute("""
-        SELECT p.product_id, p.name, p.unit, p.default_account_id, coa.name as account_name
+        SELECT p.product_id, p.name, p.unit, p.default_account_id, coa.name as account_name,
+               COALESCE(p.on_hand, 0)
         FROM products p
         LEFT JOIN chart_of_accounts coa ON coa.account_id = p.default_account_id
         WHERE p.organization_id = %s AND p.is_active = TRUE
@@ -99,14 +102,19 @@ def products_list():
     q = (request.args.get("q") or "").strip()
     conn = get_conn()
     cursor = conn.cursor()
+    low_only = request.args.get("low") == "1"
     sql = """
         SELECT p.product_id, p.name, p.unit, coa.code, coa.name, p.is_active,
-               COALESCE(p.sales_price, 0), COALESCE(p.on_hand, 0), p.last_landed_cost
+               COALESCE(p.sales_price, 0), COALESCE(p.on_hand, 0), p.last_landed_cost,
+               COALESCE(p.reorder_level, 0)
         FROM products p
         LEFT JOIN chart_of_accounts coa ON coa.account_id = p.default_account_id
         WHERE p.organization_id = %s
     """
     params = [org_id]
+    if low_only:
+        # A product nobody set a level for is not "low" - it is unmanaged.
+        sql += " AND COALESCE(p.reorder_level, 0) > 0 AND COALESCE(p.on_hand, 0) <= p.reorder_level"
     if q:
         sql += """ AND (p.name ILIKE %s OR p.unit ILIKE %s
                         OR coa.code ILIKE %s OR coa.name ILIKE %s)"""
@@ -117,6 +125,10 @@ def products_list():
     products = cursor.fetchall()
     cursor.execute("SELECT COUNT(*) FROM products WHERE organization_id = %s", (org_id,))
     total_products = cursor.fetchone()[0]
+    cursor.execute("SELECT COUNT(*) FROM products WHERE organization_id = %s "
+                   "AND COALESCE(reorder_level, 0) > 0 AND COALESCE(on_hand, 0) <= reorder_level",
+                   (org_id,))
+    low_count = cursor.fetchone()[0]
     cursor.close()
     conn.close()
     return render_template(
@@ -124,6 +136,8 @@ def products_list():
         products=products,
         q=q,
         total_products=total_products,
+        low_count=low_count,
+        low_only=low_only,
     )
 
 
@@ -170,7 +184,8 @@ def _product_price_and_stock(form):
     refused before anything is written, with a message saying which one."""
     from decimal import InvalidOperation
     values = {}
-    for field, label in (("sales_price", "Price"), ("on_hand", "On hand")):
+    for field, label in (("sales_price", "Price"), ("on_hand", "On hand"),
+                         ("reorder_level", "Reorder level")):
         raw = (form.get(field) or "").strip()
         if raw == "":
             values[field] = Decimal("0")
@@ -196,7 +211,7 @@ def edit_product(product_id):
     cursor = conn.cursor()
     cursor.execute("""
         SELECT product_id, name, unit, default_account_id, is_active,
-               COALESCE(sales_price, 0), COALESCE(on_hand, 0)
+               COALESCE(sales_price, 0), COALESCE(on_hand, 0), COALESCE(reorder_level, 0)
         FROM products
         WHERE product_id = %s AND organization_id = %s
     """, (product_id, org_id))
@@ -242,7 +257,7 @@ def edit_product(product_id):
         cursor.execute("""
             UPDATE products
             SET name = %s, unit = %s, default_account_id = %s,
-                sales_price = %s, on_hand = %s, is_active = %s
+                sales_price = %s, on_hand = %s, is_active = %s, reorder_level = %s
             WHERE product_id = %s AND organization_id = %s
         """, (
             name,
@@ -251,6 +266,7 @@ def edit_product(product_id):
             figures["sales_price"],
             figures["on_hand"],
             request.form.get("is_active") == "on",
+            figures["reorder_level"],
             product_id,
             org_id,
         ))
@@ -304,8 +320,8 @@ def new_product():
 
         cursor.execute("""
             INSERT INTO products (organization_id, name, unit, default_account_id,
-                                  sales_price, on_hand)
-            VALUES (%s, %s, %s, %s, %s, %s)
+                                  sales_price, on_hand, reorder_level)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
         """, (
             org_id,
             request.form["name"].strip(),
@@ -313,6 +329,7 @@ def new_product():
             default_acc,
             figures["sales_price"],
             figures["on_hand"],
+            figures["reorder_level"],
         ))
         conn.commit()
         cursor.close()
@@ -1554,3 +1571,295 @@ def print_credit_note(credit_note_id):
     conn.close()
     return render_template("sales/print/customer_credit_note_print.html",
                            note=note, lines=lines, org=org, credit_note_id=credit_note_id)
+
+
+# ---------------------------------------------------------------------
+# Bills of materials and assembly (Round 25, WP4)
+#
+# A product with a recipe can be built. The recipe says what one build makes
+# and what it is made of; an assembly order is the document that consumes the
+# parts and produces the goods. Both halves read the same stock ledger, so the
+# "can we build it" figure on the recipe page is the shelf, not a promise.
+# ---------------------------------------------------------------------
+
+@bp.route("/boms")
+@require_organization
+@require_permission("sales.view")
+def boms_list():
+    """Every recipe, what it costs, and how many builds the shelf allows."""
+    from sales import bom as recipes
+    org_id = current_organization_id()
+    conn = get_conn()
+    cursor = conn.cursor()
+    rows = recipes.boms(cursor, org_id)
+    cursor.execute("""
+        SELECT COUNT(*) FROM products
+        WHERE organization_id = %s AND is_active = TRUE AND product_id NOT IN
+              (SELECT product_id FROM bom_headers WHERE organization_id = %s)
+    """, (org_id, org_id))
+    without_recipe = cursor.fetchone()[0]
+    cursor.close()
+    conn.close()
+    return render_template("sales/boms_list.html", boms=rows, without_recipe=without_recipe)
+
+
+@bp.route("/boms/new", methods=["GET", "POST"])
+@require_organization
+@require_permission("sales.create")
+def new_bom():
+    """Write a recipe: what it makes, how many at a time, and out of what."""
+    from sales import bom as recipes
+    org_id = current_organization_id()
+    conn = get_conn()
+    cursor = conn.cursor()
+
+    def draw(error=None, form=None):
+        cursor.execute("""
+            SELECT product_id, name, unit FROM products
+            WHERE organization_id = %s AND is_active = TRUE ORDER BY name
+        """, (org_id,))
+        products = cursor.fetchall()
+        cursor.close()
+        conn.close()
+        return render_template("sales/new_bom.html", products=products, error=error,
+                               form=form or {})
+
+    if request.method == "POST":
+        rows = []
+        for product_id, quantity in zip(request.form.getlist("component_product_id[]"),
+                                        request.form.getlist("component_quantity[]")):
+            rows.append((product_id, quantity))
+        try:
+            bom_id = recipes.save_bom(
+                cursor, org_id,
+                product_id=request.form.get("product_id") or None,
+                output_quantity=request.form.get("output_quantity") or 0,
+                components=rows,
+                name=request.form.get("name", "").strip() or None,
+                notes=request.form.get("notes", "").strip() or None,
+            )
+            conn.commit()
+        except ValueError as error:
+            conn.rollback()
+            return draw(error=str(error), form=request.form)
+        cursor.close()
+        conn.close()
+        flash("The recipe is saved. Its cost is worked out from what the parts have cost you.",
+              "success")
+        return redirect(url_for("sales.bom_detail", bom_id=bom_id))
+
+    return draw()
+
+
+@bp.route("/boms/<int:bom_id>")
+@require_organization
+@require_permission("sales.view")
+def bom_detail(bom_id):
+    """One recipe: its parts, their availability, its cost, and a build form."""
+    from sales import bom as recipes
+    org_id = current_organization_id()
+    conn = get_conn()
+    cursor = conn.cursor()
+    try:
+        recipe = recipes.recipe_cost(cursor, org_id, bom_id)
+        short = recipes.shortage(cursor, org_id, bom_id)
+        can_build = recipes.buildable(cursor, org_id, bom_id)
+    except ValueError:
+        cursor.close()
+        conn.close()
+        abort(404)
+    cursor.execute("""
+        SELECT build.assembly_order_id, build.reference, build.quantity, build.order_date,
+               build.status, build.total_cost
+        FROM assembly_orders build
+        WHERE build.organization_id = %s AND build.bom_id = %s
+        ORDER BY build.assembly_order_id DESC
+    """, (org_id, bom_id))
+    orders = cursor.fetchall()
+    cursor.close()
+    conn.close()
+    return render_template("sales/bom_detail.html", recipe=recipe, short=short,
+                           can_build=can_build, orders=orders,
+                           today=date.today().isoformat())
+
+
+@bp.route("/boms/<int:bom_id>/delete", methods=["POST"])
+@require_organization
+@require_permission("sales.create")
+def delete_bom(bom_id):
+    """Throw a recipe away. Builds already made from it stay as they are."""
+    org_id = current_organization_id()
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM bom_headers WHERE bom_id = %s AND organization_id = %s",
+                   (bom_id, org_id))
+    deleted = cursor.rowcount
+    conn.commit()
+    cursor.close()
+    conn.close()
+    if not deleted:
+        abort(404)
+    flash("The recipe is deleted. The builds made from it are untouched.", "success")
+    return redirect(url_for("sales.boms_list"))
+
+
+@bp.route("/assembly-orders")
+@require_organization
+@require_permission("sales.view")
+def assembly_orders_list():
+    org_id = current_organization_id()
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT build.assembly_order_id, build.reference, product.name, product.unit,
+               build.quantity, build.order_date, build.status, build.total_cost
+        FROM assembly_orders build
+        JOIN products product ON product.product_id = build.product_id
+        WHERE build.organization_id = %s
+        ORDER BY build.assembly_order_id DESC
+    """, (org_id,))
+    orders = cursor.fetchall()
+    cursor.close()
+    conn.close()
+    return render_template("sales/assembly_orders_list.html", orders=orders)
+
+
+@bp.route("/assembly-orders/new", methods=["POST"])
+@require_organization
+@require_permission("sales.create")
+def new_assembly_order():
+    """Plan a build of a recipe - a draft, which moves nothing yet."""
+    from sales import bom as recipes
+    org_id = current_organization_id()
+    conn = get_conn()
+    cursor = conn.cursor()
+    try:
+        order_id = recipes.create_order(
+            cursor, org_id,
+            bom_id=int(request.form.get("bom_id") or 0),
+            quantity=request.form.get("quantity") or 0,
+            order_date=request.form.get("order_date") or date.today().isoformat(),
+            notes=request.form.get("notes", "").strip() or None,
+            user_id=current_user_id(),
+        )
+        conn.commit()
+    except ValueError as error:
+        conn.rollback()
+        cursor.close()
+        conn.close()
+        flash(str(error), "warning")
+        return redirect(request.form.get("back") or url_for("sales.boms_list"))
+    cursor.close()
+    conn.close()
+    flash("The build is saved as a draft. Nothing has left the shelf until you post it.", "success")
+    return redirect(url_for("sales.assembly_order_detail", order_id=order_id))
+
+
+@bp.route("/assembly-orders/<int:order_id>")
+@require_organization
+@require_permission("sales.view")
+def assembly_order_detail(order_id):
+    """One build: what it takes, what it makes, and the menu for the document."""
+    from sales import bom as recipes
+    org_id = current_organization_id()
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT build.assembly_order_id, build.reference, build.quantity, build.order_date,
+               build.status, build.total_cost, build.notes, build.posted_at,
+               build.bom_id, product.name, product.unit, product.product_id
+        FROM assembly_orders build
+        JOIN products product ON product.product_id = build.product_id
+        WHERE build.assembly_order_id = %s AND build.organization_id = %s
+    """, (order_id, org_id))
+    row = cursor.fetchone()
+    if not row:
+        cursor.close()
+        conn.close()
+        abort(404)
+    keys = ("assembly_order_id", "reference", "quantity", "order_date", "status", "total_cost",
+            "notes", "posted_at", "bom_id", "product_name", "unit", "product_id")
+    order = dict(zip(keys, row))
+    lines = recipes.order_lines(cursor, org_id, order_id)
+    cursor.close()
+    conn.close()
+    menu = build_menu("assembly_order", order_id, status=order["status"],
+                      user_id=current_user_id(), organization_id=org_id)
+    return render_template("sales/assembly_order_detail.html", order=order, lines=lines,
+                           menu=menu)
+
+
+@bp.route("/assembly-orders/<int:order_id>/post", methods=["POST"])
+@require_organization
+@require_permission("sales.post")
+def post_assembly_order(order_id):
+    """Build it: parts out at cost, the finished good in at what they cost."""
+    from sales import bom as recipes
+    org_id = current_organization_id()
+    conn = get_conn()
+    cursor = conn.cursor()
+    try:
+        built = recipes.post_order(cursor, org_id, order_id, user_id=current_user_id())
+        conn.commit()
+    except ValueError as error:
+        conn.rollback()
+        cursor.close()
+        conn.close()
+        flash(str(error), "warning")
+        return redirect(url_for("sales.assembly_order_detail", order_id=order_id))
+    cursor.close()
+    conn.close()
+    flash(f"Built. The parts left the shelf and the finished goods came in at "
+          f"{built['unit_cost']:,.2f} each - nothing was added to or taken from the stock "
+          f"account's total.", "success")
+    return redirect(url_for("sales.assembly_order_detail", order_id=order_id))
+
+
+@bp.route("/assembly-orders/<int:order_id>/reset-to-draft", methods=["POST"])
+@require_organization
+@require_permission("sales.post")
+def reset_assembly_order(order_id):
+    """Take a build back out of stock, parts returned and goods gone."""
+    from sales import bom as recipes
+    org_id = current_organization_id()
+    conn = get_conn()
+    cursor = conn.cursor()
+    try:
+        recipes.reset_to_draft(cursor, org_id, order_id)
+        conn.commit()
+    except ValueError as error:
+        conn.rollback()
+        cursor.close()
+        conn.close()
+        flash(str(error), "warning")
+        return redirect(url_for("sales.assembly_order_detail", order_id=order_id))
+    cursor.close()
+    conn.close()
+    flash("The build is a draft again: the parts are back on the shelf and the finished goods "
+          "are out of stock.", "success")
+    return redirect(url_for("sales.assembly_order_detail", order_id=order_id))
+
+
+@bp.route("/assembly-orders/<int:order_id>/delete", methods=["POST"])
+@require_organization
+@require_permission("sales.create")
+def delete_assembly_order(order_id):
+    """Throw a draft build away. A posted one must be reset first."""
+    from sales import bom as recipes
+    org_id = current_organization_id()
+    conn = get_conn()
+    cursor = conn.cursor()
+    try:
+        recipes.delete_order(cursor, org_id, order_id)
+        conn.commit()
+    except ValueError as error:
+        conn.rollback()
+        cursor.close()
+        conn.close()
+        flash(str(error), "warning")
+        return redirect(url_for("sales.assembly_order_detail", order_id=order_id))
+    cursor.close()
+    conn.close()
+    flash("The draft build is deleted. Nothing had moved, so nothing changed in stock.",
+          "success")
+    return redirect(url_for("sales.assembly_orders_list"))

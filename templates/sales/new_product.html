@@ -31,6 +31,12 @@
         <input type="text" name="on_hand" inputmode="decimal" placeholder="0"
                style="width:100%; padding:8px; margin: 6px 0 16px; border:1px solid var(--lp-border); border-radius:6px;">
       </div>
+      <div style="flex:1;">
+        <label style="font-size: 13px; font-weight: 600;">Reorder level</label>
+        <input type="text" name="reorder_level" inputmode="decimal" placeholder="0"
+               style="width:100%; padding:8px; margin: 6px 0 16px; border:1px solid var(--lp-border); border-radius:6px;">
+        <p style="font-size: 12px; color: var(--lp-text-muted); margin-top: -10px;">When On hand falls to this, the product shows in &ldquo;Running low&rdquo;. Zero means nobody is watching it.</p>
+      </div>
     </div>
 
     <label style="font-size: 13px; font-weight: 600;">Default Revenue Account</label>

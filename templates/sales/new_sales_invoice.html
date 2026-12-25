@@ -75,7 +75,8 @@
   <select id="source-product-options" style="display:none;">
     <option value="">Select product…</option>
     {% for p in products %}
-      <option value="{{ p[0] }}" data-unit="{{ p[2] }}" data-account-id="{{ p[3] or '' }}">{{ p[1] }}</option>
+      <option value="{{ p[0] }}" data-unit="{{ p[2] }}" data-account-id="{{ p[3] or '' }}"
+              data-on-hand="{{ p[5] or 0 }}">{{ p[1] }} — {{ (p[5] or 0) | fmt_qty_print }} {{ p[2] }} on hand</option>
     {% endfor %}
   </select>
 
@@ -224,7 +225,30 @@ function recalcRow(row) {
   const total = net + taxAmt;
 
   row.querySelector('.row-total-display').textContent = total.toFixed(2);
+  showAvailability(row, qty);
   recalcGrandTotals();
+}
+
+/* What is on the shelf against what this line is selling.
+   A shortage is a warning, not a stop: back orders are real, and the posting
+   moves the stock either way - but nobody should be surprised by it later. */
+function showAvailability(row, qty) {
+  const box = row.querySelector('.line-stock');
+  const select = row.querySelector('[name="product_id[]"]');
+  if (!box || !select) { return; }
+  const opt = select.selectedOptions[0];
+  const onHand = parseFloat(opt ? opt.getAttribute('data-on-hand') : '') ;
+  if (!opt || !opt.value || isNaN(onHand)) { box.textContent = ''; return; }
+  const unit = opt.getAttribute('data-unit') || '';
+  const unitText = (unit === 'Kg' || unit === 'Gm' || unit === 'Ltr' || unit === 'ML' || unit === 'Bag' ? '' : ' ');
+  if (qty > onHand + 0.0005) {
+    box.style.color = 'var(--lp-coral-text)';
+    box.textContent = 'Only ' + onHand.toLocaleString() + unitText + unit + ' on hand — short by '
+      + (qty - onHand).toLocaleString() + unitText + unit;
+  } else {
+    box.style.color = 'var(--lp-text-muted)';
+    box.textContent = onHand.toLocaleString() + unitText + unit + ' on hand';
+  }
 }
 
 function updateLineCount() {
@@ -348,7 +372,8 @@ function addLine() {
   const tbody = document.getElementById('lines-body');
   const row = document.createElement('tr');
   row.innerHTML = `
-    <td class="col-product"><select name="product_id[]" class="form-select" required onchange="onProductChange(this)">${prodOptions}</select></td>
+    <td class="col-product"><select name="product_id[]" class="form-select" required onchange="onProductChange(this)">${prodOptions}</select>
+      <div class="line-stock" style="font-size:11.5px; margin-top:3px;"></div></td>
     <td class="col-desc"><input type="text" name="label[]" class="form-control" placeholder="Optional label"></td>
     <td class="col-account"><select name="account_id[]" class="form-select" required>${accOptions}</select></td>
     <td class="col-unit"><select name="unit[]" class="form-select">${uomOptions}</select></td>

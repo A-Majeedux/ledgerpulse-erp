@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Assembly Orders{% endblock %}
+{% block active_nav %}products{% endblock %}
+{% block content %}
+<div class="lp-page-header">
+  <div>
+    <h1 class="lp-page-title">Assembly Orders</h1>
+    <p class="lp-page-subtitle">Every build: what it took off the shelf, what it produced, and whether it is posted.</p>
+  </div>
+  <a href="{{ url_for('sales.boms_list') }}" class="lp-btn sm">Recipes</a>
+</div>
+
+<div class="lp-table-wrapper">
+  <table class="lp-table">
+    <thead>
+      <tr>
+        <th style="width:120px;">Reference</th>
+        <th style="width:130px;">Date</th>
+        <th>Made product</th>
+        <th class="amount">Quantity</th>
+        <th class="amount">Cost</th>
+        <th style="width:110px;">Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for order in orders %}
+      <tr onclick="window.location='{{ url_for('sales.assembly_order_detail', order_id=order[0]) }}'" style="cursor:pointer;">
+        <td style="font-family:monospace; font-weight:600;">{{ order[1] }}</td>
+        <td>{{ order[5].strftime('%d %b %Y') }}</td>
+        <td>{{ order[2] }}</td>
+        <td class="amount">{{ order[4] | fmt_qty_print }} {{ order[3] }}</td>
+        <td class="amount">{{ order[7]|money }}</td>
+        <td>
+          {% if order[6] == 'Posted' %}<span class="lp-pill posted">Posted</span>
+          {% else %}<span class="lp-pill draft">Draft</span>{% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6">
+        <div class="lp-empty-state">Nothing has been built yet. Open a recipe and plan a build.</div>
+      </td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

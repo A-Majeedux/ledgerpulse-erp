@@ -98,6 +98,72 @@ def ensure_schema(cursor):
     # its share of the LC charges). A figure kept for reference - it does not
     # change On hand or any posting.
     cursor.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS last_landed_cost NUMERIC(15, 2)")
+    # When On hand falls to this figure the product says so on its card and in
+    # the "running low" list. Zero (the default) means nobody is watching it.
+    cursor.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS reorder_level NUMERIC(15, 3) DEFAULT 0")
+
+    # --- Bills of materials and assembly (Round 25, WP4) -------------------
+    # A product with a recipe can be built: the recipe says what one build of
+    # `output_quantity` finished units needs, and an assembly order is the
+    # document that consumes the parts and produces the goods. One recipe per
+    # product, because two recipes for the same bag would make the assembly
+    # screen a question rather than a document.
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS bom_headers (
+            bom_id SERIAL PRIMARY KEY,
+            organization_id INTEGER NOT NULL REFERENCES organizations(organization_id) ON DELETE CASCADE,
+            product_id INTEGER NOT NULL REFERENCES products(product_id) ON DELETE CASCADE,
+            name VARCHAR(150),
+            output_quantity NUMERIC(15, 3) NOT NULL DEFAULT 1,
+            is_active BOOLEAN DEFAULT TRUE,
+            notes TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (organization_id, product_id)
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS bom_components (
+            component_id SERIAL PRIMARY KEY,
+            bom_id INTEGER NOT NULL REFERENCES bom_headers(bom_id) ON DELETE CASCADE,
+            product_id INTEGER NOT NULL REFERENCES products(product_id) ON DELETE CASCADE,
+            quantity NUMERIC(15, 3) NOT NULL,
+            line_order INTEGER NOT NULL DEFAULT 0,
+            UNIQUE (bom_id, product_id)
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS assembly_orders (
+            assembly_order_id SERIAL PRIMARY KEY,
+            organization_id INTEGER NOT NULL REFERENCES organizations(organization_id) ON DELETE CASCADE,
+            reference VARCHAR(40),
+            product_id INTEGER NOT NULL REFERENCES products(product_id),
+            bom_id INTEGER REFERENCES bom_headers(bom_id),
+            quantity NUMERIC(15, 3) NOT NULL,
+            order_date DATE NOT NULL,
+            status VARCHAR(20) NOT NULL DEFAULT 'Draft',
+            total_cost NUMERIC(15, 2) NOT NULL DEFAULT 0,
+            notes TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            posted_at TIMESTAMP,
+            -- Who posted it, kept as a plain id: the Sales schema has to open on a
+            -- database made before this existed, without needing the user table.
+            posted_by INTEGER
+        )
+    """)
+    # What the order consumed and what it produced, frozen as it was when it was
+    # posted: the recipe can be edited afterwards without rewriting history.
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS assembly_order_lines (
+            line_id SERIAL PRIMARY KEY,
+            assembly_order_id INTEGER NOT NULL REFERENCES assembly_orders(assembly_order_id) ON DELETE CASCADE,
+            product_id INTEGER NOT NULL REFERENCES products(product_id),
+            kind VARCHAR(12) NOT NULL,
+            quantity NUMERIC(15, 3) NOT NULL,
+            unit_cost NUMERIC(15, 4) NOT NULL DEFAULT 0,
+            value NUMERIC(15, 2) NOT NULL DEFAULT 0,
+            line_order INTEGER NOT NULL DEFAULT 0
+        )
+    """)
 
     # What moved, and why. `products.on_hand` is the sum of these rows - it is
     # never a figure typed in - and every row names the document that caused it,

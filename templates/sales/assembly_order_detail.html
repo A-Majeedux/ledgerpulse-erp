@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% from "_doc_actions.html" import doc_actions with context %}
+{% block title %}{{ order.reference }} — build{% endblock %}
+{% block active_nav %}products{% endblock %}
+{% block content %}
+<div class="lp-page-header">
+  <div>
+    <h1 class="lp-page-title">{{ order.reference }}</h1>
+    <p class="lp-page-subtitle">
+      {{ order.product_name }} · {{ order.quantity | fmt_qty_print }} {{ order.unit }}
+      · {{ order.order_date.strftime('%d %b %Y') }}
+    </p>
+  </div>
+  <div style="display:flex; gap:8px; align-items:center;">
+    {% if order.status == 'Posted' %}<span class="lp-pill posted">Posted</span>
+    {% else %}<span class="lp-pill draft">Draft</span>{% endif %}
+    <a href="{{ url_for('sales.assembly_orders_list') }}" class="lp-btn sm">All builds</a>
+    {{ doc_actions(menu) }}
+  </div>
+</div>
+
+{% if order.status != 'Posted' %}
+<div class="lp-alert warning" style="margin-bottom:16px;">
+  This build is a <strong>draft</strong>: the parts are still on the shelf and the finished goods
+  do not exist yet. Posting takes the components out at their average cost and brings the finished
+  goods in at what those components were worth.
+</div>
+{% else %}
+<div class="lp-alert success" style="margin-bottom:16px;">
+  Posted{{ ' on ' ~ order.posted_at.strftime('%d %b %Y') if order.posted_at else '' }}.
+  The parts left stock and {{ order.quantity | fmt_qty_print }} {{ order.unit }} of
+  {{ order.product_name }} came in at {{ order.total_cost|money }} in total.
+</div>
+{% endif %}
+
+{% if order.notes %}<p style="font-size:12.5px; color:var(--lp-text-muted); margin:-6px 0 14px;">{{ order.notes }}</p>{% endif %}
+
+<div class="ao-layout">
+  <div class="lp-table-wrapper">
+    <table class="lp-table">
+      <thead>
+        <tr>
+          <th>Product</th>
+          <th style="width:120px;">Kind</th>
+          <th class="amount">Quantity</th>
+          <th class="amount">Unit cost</th>
+          <th class="amount">Value</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for line in lines %}
+        <tr>
+          <td><a href="{{ url_for('sales.product_stock', product_id=line.product_id) }}"
+                 style="font-weight:600; color:inherit;">{{ line.name }}</a></td>
+          <td>
+            {% if line.kind == 'Finished' %}<span class="lp-pill posted">Produced</span>
+            {% else %}<span class="lp-pill pending">Consumed</span>{% endif %}
+          </td>
+          <td class="amount">{{ line.quantity | fmt_qty_print }} {{ line.unit }}</td>
+          <td class="amount">{{ line.unit_cost|money }}</td>
+          <td class="amount">{{ line.value|money }}</td>
+        </tr>
+        {% endfor %}
+        <tr style="border-top:2px solid var(--lp-border);">
+          <td colspan="4" style="text-align:right; font-weight:600;">Cost of the build</td>
+          <td class="amount" style="font-weight:700;">{{ order.total_cost|money }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <aside>
+    <div class="lp-card">
+      <h3 style="margin:0 0 8px; font-size:13.5px;">What posting does</h3>
+      <ul style="margin:0; padding-left:16px; font-size:12.5px; line-height:1.65;">
+        <li>Each component leaves stock at its <strong>average cost</strong>.</li>
+        <li>The finished good arrives at what those parts were worth, so its own cost is right
+          for the next sale.</li>
+        <li>The <strong>stock account's total does not change</strong> - value is carried from the
+          parts to the goods, not created or lost.</li>
+      </ul>
+      <p style="font-size:11.5px; color:var(--lp-text-muted); margin:10px 0 0; line-height:1.5;">
+        Costs are taken at the moment of posting, not when the build was planned, so a price rise
+        between the two lands on the right side.
+      </p>
+    </div>
+
+    {% if order.bom_id %}
+    <div class="lp-card" style="margin-top:16px;">
+      <h3 style="margin:0 0 8px; font-size:13.5px;">Its recipe</h3>
+      <a href="{{ url_for('sales.bom_detail', bom_id=order.bom_id) }}" class="lp-btn sm">Open the recipe</a>
+    </div>
+    {% endif %}
+  </aside>
+</div>
+
+<style>
+  .ao-layout { display:grid; grid-template-columns:minmax(0, 1fr) 300px; gap:16px; align-items:start; }
+  @media (max-width: 900px) { .ao-layout { grid-template-columns:1fr; } }
+</style>
+{% endblock %}

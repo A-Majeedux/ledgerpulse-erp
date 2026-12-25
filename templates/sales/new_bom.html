@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% block title %}New recipe{% endblock %}
+{% block active_nav %}products{% endblock %}
+{% block content %}
+<div class="lp-page-header">
+  <div>
+    <h1 class="lp-page-title">New recipe</h1>
+    <p class="lp-page-subtitle">What is made, how many at a time, and what goes into it.</p>
+  </div>
+  <a href="{{ url_for('sales.boms_list') }}" class="lp-btn sm">All recipes</a>
+</div>
+
+{% if error %}<div class="lp-alert danger" style="margin-bottom:14px;">{{ error }}</div>{% endif %}
+
+<form method="POST" action="{{ url_for('sales.new_bom') }}">
+  {{ csrf_field() }}
+  <div class="lp-card" style="margin-bottom:16px;">
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:0 16px;">
+      <label style="font-size:12.5px; font-weight:600;">
+        The product this recipe makes
+        <select name="product_id" required
+                style="display:block; width:100%; margin-top:5px; padding:8px 10px; border:1px solid var(--lp-border); border-radius:6px; font:inherit;">
+          <option value="">— choose —</option>
+          {% for p in products %}
+            <option value="{{ p[0] }}" {% if form.get('product_id') == p[0]|string %}selected{% endif %}>{{ p[1] }} ({{ p[2] }})</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label style="font-size:12.5px; font-weight:600;">
+        One build makes
+        <input type="number" step="0.001" min="0.001" name="output_quantity"
+               value="{{ form.get('output_quantity') or 1 }}"
+               style="display:block; width:100%; margin-top:5px; padding:8px 10px; border:1px solid var(--lp-border); border-radius:6px; font:inherit;">
+        <span style="display:block; margin-top:4px; font-size:11.5px; font-weight:400; color:var(--lp-text-muted);">
+          The quantities below make this many units.
+        </span>
+      </label>
+      <label style="font-size:12.5px; font-weight:600;">
+        Name (optional)
+        <input type="text" name="name" value="{{ form.get('name') or '' }}" placeholder="e.g. 5-ply carton"
+               style="display:block; width:100%; margin-top:5px; padding:8px 10px; border:1px solid var(--lp-border); border-radius:6px; font:inherit;">
+      </label>
+    </div>
+  </div>
+
+  <div class="lp-table-wrapper">
+    <table class="lp-table" id="component-table">
+      <thead>
+        <tr>
+          <th>Component</th>
+          <th style="width:170px;">Quantity per build</th>
+          <th style="width:60px;"></th>
+        </tr>
+      </thead>
+      <tbody id="component-body"></tbody>
+    </table>
+  </div>
+  <button type="button" class="lp-btn sm" onclick="addComponent()" style="margin-top:10px;">Add component</button>
+
+  <label style="display:block; font-size:12.5px; font-weight:600; margin-top:18px;">
+    Notes (optional)
+    <input type="text" name="notes" value="{{ form.get('notes') or '' }}"
+           style="display:block; width:100%; max-width:640px; margin-top:5px; padding:8px 10px; border:1px solid var(--lp-border); border-radius:6px; font:inherit;">
+  </label>
+
+  <div style="margin-top:18px; display:flex; gap:8px;">
+    <button type="submit" class="lp-btn primary">Save the recipe</button>
+    <a href="{{ url_for('sales.boms_list') }}" class="lp-btn">Cancel</a>
+  </div>
+  <p style="font-size:12px; color:var(--lp-text-muted); max-width:640px; margin-top:10px;">
+    Saving a recipe for a product that already has one replaces it, so a recipe is corrected in
+    place. Builds already made keep the figures they were posted with.
+  </p>
+</form>
+
+<template id="component-row">
+  <tr>
+    <td>
+      <select name="component_product_id[]" class="form-select" required
+              style="width:100%; padding:7px 9px; border:1px solid var(--lp-border); border-radius:6px; font:inherit;">
+        <option value="">— choose a product —</option>
+        {% for p in products %}<option value="{{ p[0] }}">{{ p[1] }} ({{ p[2] }})</option>{% endfor %}
+      </select>
+    </td>
+    <td>
+      <input type="number" step="0.001" min="0.001" name="component_quantity[]" value="1"
+             style="width:100%; padding:7px 9px; border:1px solid var(--lp-border); border-radius:6px; font:inherit;">
+    </td>
+    <td>
+      <button type="button" class="lp-btn ghost sm" onclick="this.closest('tr').remove()" title="Remove">
+        <svg class="ico sm" aria-hidden="true"><use href="#i-trash"/></svg>
+      </button>
+    </td>
+  </tr>
+</template>
+
+<script>
+function addComponent() {
+  const template = document.getElementById('component-row');
+  document.getElementById('component-body').appendChild(template.content.cloneNode(true));
+}
+addComponent();
+addComponent();
+</script>
+{% endblock %}
