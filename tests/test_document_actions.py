@@ -40,8 +40,11 @@ class DocumentMenuRulesTests(unittest.TestCase):
         finally:
             menu_module._may = original
         labels = [item["label"] for item in items]
-        # printing comes first, then correcting, then the two that change the document
+        # printing comes first, then correcting, then the ones that change the
+        # document - including letting go of a retention (Round 25, WP5), which
+        # is a posted-only action so it is drawn here, greyed, with its reason.
         self.assertEqual(labels, ["Print / PDF invoice", "Edit this draft",
+                                  "Release retention",
                                   "Reset to draft (to correct it)",
                                   "Duplicate as a new draft", "Delete this draft"])
         by_key = dict((item["key"], item) for item in items)
@@ -49,7 +52,11 @@ class DocumentMenuRulesTests(unittest.TestCase):
         self.assertTrue(by_key["edit"]["allowed"])
         self.assertFalse(by_key["reset"]["allowed"])
         self.assertEqual(by_key["reset"]["note"], "Only a posted invoice can be reset.")
-        self.assertTrue(all(item["allowed"] for key, item in by_key.items() if key != "reset"))
+        self.assertFalse(by_key["release_retention"]["allowed"])
+        self.assertEqual(by_key["release_retention"]["note"],
+                         "Only a posted invoice has retention to release.")
+        self.assertTrue(all(item["allowed"] for key, item in by_key.items()
+                            if key not in ("reset", "release_retention")))
         self.assertEqual(by_key["duplicate"]["url"], "/sales/invoices/7/duplicate")
         self.assertTrue(by_key["duplicate"]["post"])            # a form button, not a link
         self.assertEqual(by_key["delete"]["tone"], "danger")

@@ -190,11 +190,26 @@
               {% endif %}
               <tr><th>Sales tax</th><td>{{ active_currency|default('PKR') }} {{ (total_tax)|money }}</td></tr>
               <tr class="grand"><th>Total</th><td>{{ active_currency|default('PKR') }} {{ (grand_total)|money }}</td></tr>
+              {% if retention['held'] %}
+              <tr><th>Retention held {{ retention['percent_text'] }}%{{ ' (released)' if retention['released_by'] or retention['released_at'] }}</th>
+                  <td style="color:var(--lp-text-muted);">-{{ active_currency|default('PKR') }} {{ (retention['held'])|money }}</td></tr>
+              {% endif %}
               {% if paid_amount %}
               <tr><th>Receipts applied</th><td style="color:var(--lp-green-text);">-{{ active_currency|default('PKR') }} {{ (paid_amount)|money }}</td></tr>
+              {% endif %}
+              {% if paid_amount or retention['held'] %}
               <tr><th>Still due</th><td>{{ active_currency|default('PKR') }} {{ (still_due)|money }}</td></tr>
               {% endif %}
             </table>
+
+            {% if retention['released_at'] or retention['released_by'] %}
+            <div style="margin-top:10px; font-size:12px; color:var(--lp-text-muted);">
+              Retention of {{ active_currency|default('PKR') }} {{ (retention['amount'])|money }} released
+              {% if retention['released_at'] %}on {{ retention['released_at'].strftime('%d %b %Y') }}{% endif %}
+              {% if retention['released_by'] %}by {{ retention['released_by'] }}{% endif %}
+              — it is now part of the ordinary balance.
+            </div>
+            {% endif %}
 
             {% if tax_breakdown %}
             <div style="margin-top:10px; font-size:11px; letter-spacing:.05em; text-transform:uppercase; color:var(--lp-text-muted);">Tax breakdown</div>
@@ -258,7 +273,7 @@
                 <option value="{{ receipt.id }}"
                         data-voucher="{{ receipt.voucher_no or ('#' ~ receipt.id) }}"
                         data-left="{{ '{:.2f}'.format(receipt.left) }}">
-                  {{ receipt.voucher_no or ('#' ~ receipt.id) }} · {{ receipt.date.strftime('%d %b %Y') if receipt.date else '' }}
+                  {% if receipt.is_advance %}Advance · {% endif %}{{ receipt.voucher_no or ('#' ~ receipt.id) }} · {{ receipt.date.strftime('%d %b %Y') if receipt.date else '' }}
                   · unapplied {{ (receipt.left)|money }}
                 </option>
               {% endfor %}
@@ -362,6 +377,14 @@
             {{ active_currency|default('PKR') }} {{ (still_due)|money }}
           </span>
         </div>
+        {% if retention['amount'] %}
+        <div class="lp-amount-row">
+          <span class="lp-amount-label">Retention held {{ retention['percent_text'] }}%</span>
+          <span class="lp-amount-figure" style="color:var(--lp-text-muted);">
+            {{ active_currency|default('PKR') }} {{ (retention['held'])|money }}
+          </span>
+        </div>
+        {% endif %}
         <div class="lp-amount-row">
           <span class="lp-amount-label">Invoice total</span>
           <span class="lp-amount-figure">{{ active_currency|default('PKR') }} {{ (grand_total)|money }}</span>
@@ -391,6 +414,15 @@
             {% endif %}
             <button type="submit" class="primary">
               <svg class="ico sm" aria-hidden="true"><use href="#i-check"/></svg> Post Invoice
+            </button>
+          </form>
+          {% endif %}
+          {% if invoice[4] == 'Posted' and retention['held'] > 0 and may('sales.post') %}
+          <form method="POST" action="{{ url_for('sales.release_invoice_retention', sales_invoice_id=invoice[0]) }}"
+                onsubmit="return confirm('Release the retention on this invoice? It moves back into what the customer owes, and from then on it ages like any other debt.');">
+            {{ csrf_field() }}
+            <button type="submit">
+              <svg class="ico sm" aria-hidden="true"><use href="#i-check"/></svg> Release retention ({{ (retention['held'])|money }})
             </button>
           </form>
           {% endif %}

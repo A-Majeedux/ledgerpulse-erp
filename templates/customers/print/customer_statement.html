@@ -135,6 +135,12 @@
       <tr><td class="text-left">61 - 90 days</td><td style="text-align:right;">{{ statement.buckets.text['61-90'] }}</td></tr>
       <tr><td class="text-left">Over 90 days</td><td style="text-align:right;">{{ statement.buckets.text['older'] }}</td></tr>
       <tr><td class="text-left"><strong>Total open invoices</strong></td><td style="text-align:right;"><strong>{{ statement.buckets.text.total }}</strong></td></tr>
+      {% if statement.advance_total and statement.advance_total > 0 %}
+      <tr>
+        <td class="text-left" style="padding-top:6px;">Advance held in your favour <span style="color:#666;">(not overdue)</span></td>
+        <td style="text-align:right; padding-top:6px;">-{{ statement.advance_total_text }}</td>
+      </tr>
+      {% endif %}
     </tbody>
   </table>
 

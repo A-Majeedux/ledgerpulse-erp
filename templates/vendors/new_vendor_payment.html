@@ -45,6 +45,14 @@
            {% if paying_bill %}value="Payment against {{ paying_bill.bill_number }}"{% endif %}
            style="width:100%; padding:8px; margin: 6px 0 16px; border:1px solid var(--lp-border); border-radius:6px;">
 
+    <label style="font-size: 13px; display:flex; align-items:flex-start; gap:8px; margin-bottom:8px;">
+      <input type="checkbox" name="is_advance" id="is_advance"{% if paying_bill %} disabled{% endif %} style="margin-top:2px;">
+      <span>
+        <strong>This is an advance</strong> — paid to the supplier before there is a bill to settle.
+        <span style="display:block; font-size:12px; color:var(--lp-text-muted);">The money leaves the bank and sits on his account; it is not knocked off anything yet, so it is never counted as overdue.</span>
+      </span>
+    </label>
+
     <label style="font-size: 13px; display:flex; align-items:center; gap:8px; margin-bottom:8px;">
       <input type="checkbox" name="has_wht" id="has_wht" onchange="toggleWht()"> Withhold tax (WHT) on this payment
     </label>

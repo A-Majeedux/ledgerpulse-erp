@@ -166,6 +166,10 @@ def ensure_schema(cursor):
     # allocations table only ever holds money that has actually moved, so a
     # draft cannot make an invoice look paid (customers/services.py).
     cursor.execute("ALTER TABLE customer_receipts ADD COLUMN IF NOT EXISTS draft_allocations TEXT")
+    # An advance (Round 25, WP5): money received before there is anything to
+    # match it to. The flag only records what the person meant by it - where the
+    # screen offers it first, and why it is not treated as overdue debt.
+    cursor.execute("ALTER TABLE customer_receipts ADD COLUMN IF NOT EXISTS is_advance BOOLEAN NOT NULL DEFAULT FALSE")
     # One voucher number per company, never twice (customers/services.py).
     cursor.execute("""
         CREATE UNIQUE INDEX IF NOT EXISTS customer_receipts_voucher_no_key

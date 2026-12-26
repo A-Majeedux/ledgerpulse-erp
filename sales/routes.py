@@ -554,6 +554,24 @@ def new_sales_invoice():
                     conn.close()
                     abort(400)
 
+        # Retention: a percentage of the whole document, held back until the
+        # customer accepts. Read before anything is written, so a figure that is
+        # not a percentage comes back with a message instead of a half-saved invoice.
+        from core import retention as retention_rules
+        try:
+            retention_percent = retention_rules.read_percent(request.form.get("retention_percent"))
+        except ValueError as error:
+            conn.rollback()
+            cursor.close()
+            conn.close()
+            return render_template("sales/new_sales_invoice.html",
+                                   customers=_get_active_customers(org_id),
+                                   products=_get_active_products(org_id),
+                                   accounts=_get_revenue_accounts(org_id),
+                                   tax_rates=_get_active_sales_tax_rates(org_id),
+                                   uom_choices=UOM_CHOICES, error=str(error),
+                                   today=date.today().isoformat(), form=request.form)
+
         # The due date the customer was given. If nobody typed one, his card's
         # payment terms fill it in here as well as on the screen, so an invoice
         # saved with the warning turned off in the browser still has a due date.
@@ -635,17 +653,35 @@ def new_sales_invoice():
         trade_receivables_id = _get_account_id_by_code(cursor, org_id, "1100")
         output_tax_id = _get_account_id_by_code(cursor, org_id, "2200")
 
+        # What the customer holds back, and therefore what we may collect now.
+        retention_amount = retention_rules.amount_for(invoice_grand_total, retention_percent)
+        collectable = money_round(invoice_grand_total - retention_amount)
+        cursor.execute("""
+            UPDATE sales_invoices
+            SET retention_percent = %s, retention_amount = %s, retention_held = %s
+            WHERE sales_invoice_id = %s
+        """, (retention_percent, retention_amount, retention_amount, sales_invoice_id))
+
         # Double-entry posting setup:
-        # Dr Trade Receivables (Grand Total)
+        # Dr Trade Receivables (what is collectable now)
+        # Dr Retention Receivable (what the customer holds back, when there is any)
         # Cr Sales Revenue per account (Net of discount)
         # Cr Output Tax Payable (Sales Tax)
         je_lines = [{
             "account_id": trade_receivables_id,
             "partner_name": customer_name,
             "label": f"Customer Invoice {invoice_no} - {customer_name}",
-            "debit": invoice_grand_total,
+            "debit": collectable,
             "credit": 0,
         }]
+        if retention_amount > 0:
+            je_lines.append({
+                "account_id": retention_rules.retention_receivable_id(cursor, org_id),
+                "partner_name": customer_name,
+                "label": f"Retention {retention_percent:g}% held - Invoice {invoice_no}",
+                "debit": retention_amount,
+                "credit": 0,
+            })
 
         for acc_id, rev_amt in net_revenue_by_account.items():
             if rev_amt > 0:
@@ -755,7 +791,9 @@ def sales_invoice_detail(sales_invoice_id):
                si.invoice_no, si.lc_reference, si.delivery_date, c.ntn, c.address, c.city,
                si.journal_name, header.accounting_date, COALESCE(si.paid_amount, 0),
                c.strn, c.province, c.phone, c.email, c.customer_no, c.nature_of_supply, c.cnic,
-               c.registration_type
+               c.registration_type,
+               COALESCE(si.retention_percent, 0), COALESCE(si.retention_amount, 0),
+               COALESCE(si.retention_held, 0), si.retention_released_at, si.retention_released_by
         FROM sales_invoices si
         JOIN customers c ON c.customer_id = si.customer_id
         LEFT JOIN journal_headers header ON header.journal_header_id = si.journal_header_id
@@ -820,7 +858,28 @@ def sales_invoice_detail(sales_invoice_id):
     # (customers/services.py keeps the allocation rows; paid_amount is their
     # total on the invoice itself).
     paid_amount = money_round(to_decimal(invoice[15] or 0))
-    still_due = money_round(grand_total - paid_amount)
+    # What the customer is holding back is not due yet, so it is not in what we
+    # chase - but the invoice total is still the whole thing.
+    from core import retention as retention_rules
+
+    # (columns are numbered from the SELECT above: registration_type is 23)
+    retention = {
+        "percent": to_decimal(invoice[24] or 0),
+        "percent_text": retention_rules.percent_text(invoice[24]),
+        "amount": money_round(to_decimal(invoice[25] or 0)),
+        "held": money_round(to_decimal(invoice[26] or 0)),
+        "released_at": invoice[27],
+        "released_by_id": invoice[28],
+    }
+    if invoice[28]:
+        conn = get_conn()
+        cursor = conn.cursor()
+        retention["released_by"] = retention_rules.released_by_name(cursor, invoice[28])
+        cursor.close()
+        conn.close()
+    else:
+        retention["released_by"] = None
+    still_due = money_round(grand_total - retention["held"] - paid_amount)
 
     # On a draft, what the credit limit says about it - the page then offers the
     # "save anyway" tick instead of a Post button that quietly does nothing.
@@ -853,17 +912,22 @@ def sales_invoice_detail(sales_invoice_id):
         cursor.execute("""
             SELECT receipt.customer_receipt_id, receipt.voucher_no, receipt.receipt_date, receipt.amount,
                    COALESCE((SELECT SUM(a.allocated_amount) FROM customer_receipt_allocations a
-                             WHERE a.customer_receipt_id = receipt.customer_receipt_id), 0) AS applied
+                             WHERE a.customer_receipt_id = receipt.customer_receipt_id), 0) AS applied,
+                   COALESCE(receipt.is_advance, FALSE)
             FROM customer_receipts receipt
             WHERE receipt.organization_id = %s AND receipt.customer_id = %s
               AND COALESCE(receipt.status, 'Posted') <> 'Draft'
-            ORDER BY receipt.receipt_date, receipt.customer_receipt_id
+            ORDER BY COALESCE(receipt.is_advance, FALSE) DESC,
+                     receipt.receipt_date, receipt.customer_receipt_id
         """, (org_id, customer_id))
         unapplied_receipts = []
         for row in cursor.fetchall():
             left = money_round(to_decimal(row[3] or 0) - to_decimal(row[4] or 0))
             if left > 0:
-                unapplied_receipts.append({"id": row[0], "voucher_no": row[1], "date": row[2], "left": left})
+                # An advance is offered first: that is the money that was set
+                # aside for exactly this - settling an invoice that arrived later.
+                unapplied_receipts.append({"id": row[0], "voucher_no": row[1], "date": row[2],
+                                           "left": left, "is_advance": bool(row[5])})
     finally:
         cursor.close()
         conn.close()
@@ -887,10 +951,44 @@ def sales_invoice_detail(sales_invoice_id):
         receipts_applied=receipts_applied,
         stock_moves=stock_moves,
         unapplied_receipts=unapplied_receipts,
+        retention=retention,
         menu=build_menu("sales_invoice", sales_invoice_id, status=invoice[4],
-                        user_id=current_user_id(), organization_id=org_id),
+                        user_id=current_user_id(), organization_id=org_id,
+                        extra={"no_retention_held": retention["held"] <= 0}),
         trail=_invoice_trail(org_id, invoice[1], customer_id, journal_header_id, invoice_no, receipts_applied),
     )
+
+
+@bp.route("/invoices/<int:sales_invoice_id>/release-retention", methods=["POST"])
+@require_organization
+@require_permission("sales.post")
+def release_invoice_retention(sales_invoice_id):
+    """Let go of the money the customer was holding back.
+
+    A separate event with its own entry and its own stamp: Trade Receivables up,
+    Retention Receivable down. From that moment the amount is collectable and it
+    ages like any other debt.
+    """
+    from core import retention as retention_rules
+
+    org_id = current_organization_id()
+    conn = get_conn()
+    cursor = conn.cursor()
+    try:
+        result = retention_rules.release_customer_retention(
+            cursor, org_id, sales_invoice_id, user_id=current_user_id())
+        conn.commit()
+    except ValueError as error:
+        conn.rollback()
+        cursor.close()
+        conn.close()
+        flash(str(error), "warning")
+        return redirect(url_for("sales.sales_invoice_detail", sales_invoice_id=sales_invoice_id))
+    cursor.close()
+    conn.close()
+    flash(f"Retention of {result['amount']:,.2f} released. {result['customer_name']} now owes it "
+          f"as ordinary debt, and it will age like the rest.", "success")
+    return redirect(url_for("sales.sales_invoice_detail", sales_invoice_id=sales_invoice_id))
 
 
 @bp.route("/invoices/<int:sales_invoice_id>/apply-receipt", methods=["POST"])
@@ -1049,6 +1147,7 @@ def edit_sales_invoice(sales_invoice_id):
                     "payment_terms": payment_terms,
                     "journal_name": request.form.get("journal_name", "Customer Invoices").strip(),
                     "delivery_date": delivery_date,
+                    "retention_percent": request.form.get("retention_percent", ""),
                 }, raw_lines=lines)
                 conn.commit()
             except (UnbalancedEntryError, ValueError) as error:
@@ -1059,10 +1158,12 @@ def edit_sales_invoice(sales_invoice_id):
 
         # ---- the form, filled with what the invoice says today --------------
         cursor.execute("""
-            SELECT customer_id, invoice_date, due_date, payment_terms, journal_name, delivery_date
+            SELECT customer_id, invoice_date, due_date, payment_terms, journal_name, delivery_date,
+                   COALESCE(retention_percent, 0)
             FROM sales_invoices WHERE sales_invoice_id = %s
         """, (sales_invoice_id,))
-        customer_id, invoice_date, due_date, payment_terms, journal_name, delivery_date = cursor.fetchone()
+        (customer_id, invoice_date, due_date, payment_terms, journal_name, delivery_date,
+         retention_percent) = cursor.fetchone()
         cursor.execute("""
             SELECT product_id, label, account_id, unit, quantity, rate, discount_percent,
                    sales_tax_rate_id
@@ -1080,6 +1181,7 @@ def edit_sales_invoice(sales_invoice_id):
             "payment_terms": payment_terms or "",
             "journal_name": journal_name or "Customer Invoices",
             "delivery_date": delivery_date.isoformat() if delivery_date else "",
+            "retention_percent": (f"{retention_percent:g}" if retention_percent else ""),
         }
         return page(draft_header=header, draft_lines=draft_lines)
     finally:

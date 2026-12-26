@@ -168,12 +168,28 @@ def replace_vendor_bill(cursor, organization_id, vendor_bill_id, header, lines,
     for order, line in enumerate(lines):
         insert_bill_line(cursor, vendor_bill_id, line, order)
 
+    # The correction keeps whatever retention was agreed when the bill was first
+    # written (releasing it is a separate, deliberate act), so the corrected
+    # figures are recomputed from the same percentage - never silently dropped.
+    from core import retention as retention_rules
+    cursor.execute("SELECT COALESCE(retention_percent, 0), retention_released_at "
+                   "FROM vendor_bills WHERE vendor_bill_id = %s", (vendor_bill_id,))
+    percent, released_at = cursor.fetchone()
     entry_lines, bill_total, tax_total = bill_posting_lines(
         lines, vendor_name=vendor_name, bill_number=bill_number,
-        trade_payables_id=trade_payables_id, input_tax_id=input_tax_id)
+        trade_payables_id=trade_payables_id, input_tax_id=input_tax_id,
+        retention_account_id=(retention_rules.retention_payable_id(cursor, organization_id)
+                              if to_decimal(percent or 0) > 0 else None),
+        retention_percent=percent or 0)
+    retention_amount = retention_rules.amount_for(bill_total, percent or 0)
+    retention_held = retention_rules.held_now(released_at, retention_amount)
 
-    cursor.execute("UPDATE vendor_bills SET amount_due = %s, tax_total = %s WHERE vendor_bill_id = %s",
-                   (bill_total, tax_total, vendor_bill_id))
+    cursor.execute("""UPDATE vendor_bills
+                      SET amount_due = %s, tax_total = %s, retention_amount = %s,
+                          retention_held = %s
+                      WHERE vendor_bill_id = %s""",
+                   (money_round(to_decimal(bill_total) - retention_held), tax_total,
+                    retention_amount, retention_held, vendor_bill_id))
 
     # The bill's own entry is written again - the same entry, so anything
     # pointing at it still points at it.
@@ -200,12 +216,19 @@ def replace_vendor_bill(cursor, organization_id, vendor_bill_id, header, lines,
 # screen and the correction screen, so a corrected bill and a fresh one
 # cannot disagree about the arithmetic.
 # ---------------------------------------------------------------------------
-def bill_posting_lines(lines, *, vendor_name, bill_number, trade_payables_id, input_tax_id):
+def bill_posting_lines(lines, *, vendor_name, bill_number, trade_payables_id, input_tax_id,
+                       retention_account_id=None, retention_percent=0):
     """The journal entry a bill writes: each line net, the tax, and the debt.
 
     The tax of several lines that share a rate is one journal line, because the
     tax return only cares about the rate - and a bill with 40 lines at 18% does
     not deserve 40 more lines in the ledger.
+
+    **Retention** (Round 25, WP5): when part of the bill is being held back
+    until the goods are accepted, the supplier is credited only with what we
+    will pay them now; the held part sits in Retention Payable (2150) until it
+    is released. The expense is still the whole bill - we owe the full price,
+    we are simply keeping our hand on part of it.
     """
     entry, tax_by_rate = [], {}
     bill_total = to_decimal(0)
@@ -230,9 +253,19 @@ def bill_posting_lines(lines, *, vendor_name, bill_number, trade_payables_id, in
                           "label": f"Sales tax {percent:g}% - {label}",
                           "debit": amount, "credit": to_decimal(0)})
 
+    from core import retention as retention_rules
+
+    retention_amount = retention_rules.amount_for(bill_total, retention_percent)
+    if retention_amount > 0 and not retention_account_id:
+        raise ValueError("This bill keeps back part of what the supplier is owed, but the "
+                         "company has no Retention Payable account (2150) to hold it in.")
     entry.append({"account_id": trade_payables_id, "partner_name": vendor_name,
                   "label": f"Vendor Bill - {vendor_name} ({bill_number})",
-                  "debit": to_decimal(0), "credit": bill_total})
+                  "debit": to_decimal(0), "credit": money_round(bill_total - retention_amount)})
+    if retention_amount > 0:
+        entry.append({"account_id": retention_account_id, "partner_name": vendor_name,
+                      "label": f"Retention {to_decimal(retention_percent):g}% held - Bill {bill_number}",
+                      "debit": to_decimal(0), "credit": retention_amount})
     return entry, bill_total, tax_total
 
 
@@ -343,7 +376,16 @@ def check_bill_allocations(cursor, organization_id, vendor_id, payment_amount, w
 def apply_payment_to_bills(cursor, organization_id, vendor_payment_id, vendor_id,
                            payment_amount, wanted):
     """Settle the bills a payment settles: the rows and the bills' own figures."""
-    cleaned = check_bill_allocations(cursor, organization_id, vendor_id, payment_amount, wanted)
+    # Only what is left of the payment can settle anything: money already
+    # matched is spent, and must never be counted twice.
+    cursor.execute("SELECT COALESCE(SUM(allocated_amount), 0) FROM vendor_payment_allocations "
+                   "WHERE vendor_payment_id = %s", (vendor_payment_id,))
+    already_matched = to_decimal(cursor.fetchone()[0] or 0)
+    available = money_round(to_decimal(payment_amount or 0) - already_matched)
+    if available <= 0:
+        raise ValueError("This payment has no money left unapplied, so there is nothing to match.")
+
+    cleaned = check_bill_allocations(cursor, organization_id, vendor_id, available, wanted)
     if not cleaned:
         return []
     applied = []

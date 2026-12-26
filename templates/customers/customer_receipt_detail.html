@@ -23,6 +23,9 @@
     <p class="lp-page-subtitle">
       {{ receipt[1] }} · {{ receipt[3].strftime('%d %b %Y') }} · paid by {{ method }}
       {% if is_draft %} · <span style="color:var(--lp-text-muted);">a draft: nothing in the books has moved yet</span>{% endif %}
+      {% if receipt[28] %}
+        · <span class="lp-pill posted" title="Money received before there was an invoice to match it to">Advance</span>
+      {% endif %}
       {% if unapplied and unapplied > 0 %}
         · <span class="lp-pill">{{ (unapplied)|money }} unapplied</span>
       {% endif %}

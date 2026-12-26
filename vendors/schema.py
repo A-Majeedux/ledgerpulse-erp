@@ -62,6 +62,17 @@ def ensure_schema(cursor):
     cursor.execute("ALTER TABLE vendor_bills ADD COLUMN IF NOT EXISTS journal_name VARCHAR(100) DEFAULT 'Expenses'")
     cursor.execute("ALTER TABLE vendor_bills ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'Draft'")
     cursor.execute("ALTER TABLE vendor_bills ADD COLUMN IF NOT EXISTS amount_due NUMERIC(14, 2) DEFAULT 0")
+
+    # Retention (Round 25, WP5) - the mirror: we keep part of a supplier's bill
+    # until the goods or the work are accepted. `amount_due` is net of what is
+    # held; releasing it puts the money back into what we owe.
+    cursor.execute("ALTER TABLE vendor_bills ADD COLUMN IF NOT EXISTS retention_percent NUMERIC(6, 3) DEFAULT 0")
+    cursor.execute("ALTER TABLE vendor_bills ADD COLUMN IF NOT EXISTS retention_amount NUMERIC(14, 2) DEFAULT 0")
+    cursor.execute("ALTER TABLE vendor_bills ADD COLUMN IF NOT EXISTS retention_held NUMERIC(14, 2) DEFAULT 0")
+    cursor.execute("ALTER TABLE vendor_bills ADD COLUMN IF NOT EXISTS retention_released_at TIMESTAMP")
+    cursor.execute("ALTER TABLE vendor_bills ADD COLUMN IF NOT EXISTS retention_released_by INTEGER")
+    cursor.execute("ALTER TABLE vendor_bills ADD COLUMN IF NOT EXISTS retention_release_header_id INTEGER "
+                   "REFERENCES journal_headers(journal_header_id)")
     cursor.execute("ALTER TABLE vendor_bills ADD COLUMN IF NOT EXISTS paid_amount NUMERIC(14, 2) DEFAULT 0")
     cursor.execute("ALTER TABLE vendor_bills ADD COLUMN IF NOT EXISTS journal_header_id INTEGER REFERENCES journal_headers(journal_header_id)")
     cursor.execute("ALTER TABLE vendor_bills ADD COLUMN IF NOT EXISTS notes TEXT")
@@ -175,6 +186,8 @@ def ensure_schema(cursor):
     cursor.execute("ALTER TABLE vendor_payments ADD COLUMN IF NOT EXISTS posted_at TIMESTAMP")
     cursor.execute("ALTER TABLE vendor_payments ADD COLUMN IF NOT EXISTS posted_by INTEGER REFERENCES users(user_id)")
     cursor.execute("ALTER TABLE vendor_payments ADD COLUMN IF NOT EXISTS draft_allocations TEXT")
+    # An advance to a supplier (Round 25, WP5): paid before there is a bill.
+    cursor.execute("ALTER TABLE vendor_payments ADD COLUMN IF NOT EXISTS is_advance BOOLEAN NOT NULL DEFAULT FALSE")
 
     # The state words are Draft and Posted now. A payment written by the old
     # code says 'Paid' and IS in the books - it is posted. A row that still says

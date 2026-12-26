@@ -691,7 +691,7 @@ def new_customer_receipt():
                 payment_types=PAYMENT_TYPE_OPTIONS, payment_methods=PAYMENT_METHOD_OPTIONS,
                 journals=_journal_names(org_id),
                 error="A cheque needs its number and its date. Fill both in, or change Payment Method.",
-                today=date.today().isoformat(),
+                today=date.today().isoformat(), prefill=request.form,
             )
         if payment_method != "Cheque":
             cheque_no = cheque_bank = cheque_date = None
@@ -742,6 +742,25 @@ def new_customer_receipt():
             if invoice_id and (amount or "").strip():
                 wanted.append((invoice_id, amount))
 
+        # An advance is money set aside for nothing in particular yet. Matching
+        # it here would make it an ordinary receipt the moment it was saved, so
+        # the two are refused together and the person chooses which one it is.
+        is_advance = "is_advance" in request.form
+        if is_advance and wanted:
+            conn.rollback()
+            cursor.close()
+            conn.close()
+            return render_template(
+                "customers/new_customer_receipt.html",
+                customers=_get_customers(org_id), accounts=_get_accounts(org_id),
+                tax_rates=get_active_tax_rates(org_id),
+                payment_types=PAYMENT_TYPE_OPTIONS, payment_methods=PAYMENT_METHOD_OPTIONS,
+                journals=_journal_names(org_id),
+                error="An advance is not matched to anything yet. Untick \"This is an advance\" "
+                      "to settle invoices with it, or clear the matches to keep it as an advance.",
+                today=date.today().isoformat(), prefill=request.form,
+            )
+
         try:
             # The plan is checked as it is saved, so a draft can never carry a
             # match that posting would refuse - the same rules answer both
@@ -762,9 +781,9 @@ def new_customer_receipt():
                      deposit_to_account_id, has_wht, wht_rate, wht_amount, journal_header_id,
                      payment_type, journal_name, payment_method,
                      cheque_no, cheque_bank, cheque_date,
-                     status, draft_allocations)
+                     status, draft_allocations, is_advance)
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                        'Draft', %s)
+                        'Draft', %s, %s)
                 RETURNING customer_receipt_id
             """, (
                 org_id, customer_id, gross_amount, request.form["receipt_date"],
@@ -772,7 +791,7 @@ def new_customer_receipt():
                 has_wht, wht_rate, wht_amount, journal_header_id,
                 payment_type, journal_name, payment_method,
                 cheque_no, cheque_bank, cheque_date,
-                draft_allocations_of(wanted),
+                draft_allocations_of(wanted), is_advance,
             ))
             customer_receipt_id = cursor.fetchone()[0]
             # The journal entry now points back at the document that wrote it,
@@ -799,7 +818,7 @@ def new_customer_receipt():
                 tax_rates=get_active_tax_rates(org_id),
                 payment_types=PAYMENT_TYPE_OPTIONS, payment_methods=PAYMENT_METHOD_OPTIONS,
                 journals=_journal_names(org_id),
-                error=str(error), today=date.today().isoformat(),
+                error=str(error), today=date.today().isoformat(), prefill=request.form,
             )
 
         cursor.close()
@@ -942,7 +961,7 @@ def customer_receipt_detail(customer_receipt_id):
                cr.voucher_no, cr.payment_type, cr.journal_name, cr.payment_method,
                cr.cheque_no, cr.cheque_bank, cr.cheque_date,
                c.customer_no, c.ntn, c.strn, c.phone, c.email, c.address, c.city, c.province,
-               cr.status, cr.posted_at, cr.draft_allocations
+               cr.status, cr.posted_at, cr.draft_allocations, COALESCE(cr.is_advance, FALSE)
         FROM customer_receipts cr
         JOIN customers c ON c.customer_id = cr.customer_id
         JOIN chart_of_accounts coa ON coa.account_id = cr.deposit_to_account_id

@@ -67,6 +67,12 @@
       <span class="kpi-icon"><svg class="ico" aria-hidden="true"><use href="#i-receipt"/></svg></span></div>
     <div class="kpi-value"><span class="cur">{{ active_currency }}</span>{{ totals.unapplied_text }}</div>
     <div class="kpi-note">Money in hand that no invoice has been applied to</div>
+    {% if totals.advance and totals.advance > 0 %}
+    <div class="kpi-note" style="color:var(--lp-green-text); font-weight:600;">
+      Advance available {{ active_currency }} {{ totals.advance_text }}
+      <span style="font-weight:400; color:var(--lp-text-muted);">— offered first when an invoice is matched</span>
+    </div>
+    {% endif %}
   </article>
   <article class="kpi" style="--kpi-tint:#8E77C9; --kpi-soft:#F1EDFA;">
     <div class="kpi-top"><span class="kpi-label">Net receivable</span>

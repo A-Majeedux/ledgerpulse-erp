@@ -495,6 +495,11 @@ def vendor_detail(vendor_id):
     """, (vendor_id,))
     payments = cursor.fetchall()
 
+    # Money we have paid him that no bill has been matched to (Round 25, WP5):
+    # his advance, in his favour - never part of what we owe.
+    from core import advances as advance_rules
+    advance = advance_rules.advance_available(cursor, org_id, vendor_id=vendor_id)
+
     cursor.close()
     conn.close()
 
@@ -504,7 +509,8 @@ def vendor_detail(vendor_id):
         "vendors/vendor_detail.html",
         vendor=vendor, bill_count=bill_count, payment_count=payment_count,
         total_billed=total_billed, total_paid=total_paid, balance=balance,
-        bills=bills, payments=payments
+        bills=bills, payments=payments,
+        advance=advance["total"], advance_flagged=advance["flagged"],
     )
 
 
@@ -782,17 +788,29 @@ def _create_bill(org_id, form, bill_kind):
         accounting_date = form.get("accounting_date") or form["bill_date"]
         journal_name = form.get("journal_name", "Expenses").strip() or "Expenses"
 
+        # Retention: part of the bill kept back until the goods are accepted.
+        # It is read before anything is written, so a figure that is not a
+        # percentage comes back as a message rather than a half-saved bill.
+        from core import retention as retention_rules
+        retention_percent = retention_rules.read_percent(form.get("retention_percent"))
+
         entry, bill_total, tax_total = bill_posting_lines(
             lines, vendor_name=vendor_name, bill_number=bill_number,
             trade_payables_id=trade_creditors_id,
-            input_tax_id=_input_tax_account_id(cursor, org_id))
+            input_tax_id=_input_tax_account_id(cursor, org_id),
+            retention_account_id=(retention_rules.retention_payable_id(cursor, org_id)
+                                  if retention_percent > 0 else None),
+            retention_percent=retention_percent)
+        retention_amount = retention_rules.amount_for(bill_total, retention_percent)
 
         cursor.execute("""
             INSERT INTO vendor_bills
                 (organization_id, vendor_id, bill_number, bill_date, due_date, receipt_date,
                  accounting_date, payment_terms, payment_reference, recipient_bank, lc_reference,
-                 journal_name, status, amount_due, landed_cost_basis, bill_kind, tax_total)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'Draft', %s, %s, %s, %s)
+                 journal_name, status, amount_due, landed_cost_basis, bill_kind, tax_total,
+                 retention_percent, retention_amount, retention_held)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'Draft', %s, %s, %s, %s,
+                    %s, %s, %s)
             RETURNING vendor_bill_id
         """, (
             org_id, vendor_id, bill_number, form["bill_date"],
@@ -802,7 +820,9 @@ def _create_bill(org_id, form, bill_kind):
             form.get("payment_reference", "").strip() or None,
             form.get("recipient_bank", "").strip() or None,
             form.get("lc_reference", "").strip() or None,
-            journal_name, bill_total, landed_cost_basis, bill_kind, tax_total,
+            journal_name, money_round(to_decimal(bill_total) - retention_amount),
+            landed_cost_basis, bill_kind, tax_total,
+            retention_percent, retention_amount, retention_amount,
         ))
         vendor_bill_id = cursor.fetchone()[0]
 
@@ -833,7 +853,9 @@ def _bill_form(bill_kind, template):
         try:
             vendor_bill_id = _create_bill(org_id, request.form, bill_kind)
         except (UnbalancedEntryError, ValueError) as error:
-            return render_template(template, **_bill_form_context(org_id, bill_kind, error=str(error)))
+            return render_template(template, **_bill_form_context(
+                org_id, bill_kind, error=str(error),
+                retention_percent=request.form.get("retention_percent", "")))
         return redirect(url_for("vendors.vendor_bill_detail", vendor_bill_id=vendor_bill_id))
     return render_template(template, **_bill_form_context(org_id, bill_kind))
 
@@ -867,7 +889,9 @@ def vendor_bill_detail(vendor_bill_id):
                vb.payment_reference, vb.recipient_bank, vb.lc_reference, vb.journal_name, v.vendor_id,
                vb.landed_cost_basis, COALESCE(vb.bill_kind, 'Standard'), COALESCE(vb.tax_total, 0),
                vb.payment_terms,
-               v.ntn, v.strn, v.phone, v.email, v.address, v.city
+               v.ntn, v.strn, v.phone, v.email, v.address, v.city,
+               COALESCE(vb.retention_percent, 0), COALESCE(vb.retention_amount, 0),
+               COALESCE(vb.retention_held, 0), vb.retention_released_at, vb.retention_released_by
         FROM vendor_bills vb JOIN vendors v ON v.vendor_id = vb.vendor_id
         WHERE vb.vendor_bill_id = %s AND vb.organization_id = %s
     """, (vendor_bill_id, org_id))
@@ -958,15 +982,34 @@ def vendor_bill_detail(vendor_bill_id):
         cursor2.close()
         conn2.close()
 
+    # Retention: the part of the bill we are keeping back from the supplier.
+    from core import retention as retention_rules
+    retention = {
+        "percent": to_decimal(bill[26] or 0),
+        "percent_text": retention_rules.percent_text(bill[26]),
+        "amount": money_round(to_decimal(bill[27] or 0)),
+        "held": money_round(to_decimal(bill[28] or 0)),
+        "released_at": bill[29],
+        "released_by_id": bill[30],
+        "released_by": None,
+    }
+    if bill[30]:
+        conn4 = get_conn()
+        cursor4 = conn4.cursor()
+        retention["released_by"] = retention_rules.released_by_name(cursor4, bill[30])
+        cursor4.close()
+        conn4.close()
+
     return render_template(
         "vendors/vendor_bill_detail.html",
         history=audit.history(org_id, "VendorBill", vendor_bill_id),
         bill=bill, lines=lines, total=total, allocations=allocations,
-        journal_lines=journal_lines,
+        journal_lines=journal_lines, retention=retention,
         landed_rows=landed_rows, landed_summary=landed_summary, stock_moves=stock_moves,
         landed_basis_options=BASIS_LABELS,
         menu=build_menu("vendor_bill", vendor_bill_id, status=bill[7],
-                        user_id=current_user_id(), organization_id=org_id),
+                        user_id=current_user_id(), organization_id=org_id,
+                        extra={"no_retention_held": retention["held"] <= 0}),
     )
 
 
@@ -1025,6 +1068,37 @@ def vendor_bill_journal_print(vendor_bill_id):
     if not row or not row[0]:
         abort(404)
     return render_journal_print(row[0], url_for('vendors.vendor_bill_detail', vendor_bill_id=vendor_bill_id))
+
+
+@bp.route("/bills/<int:vendor_bill_id>/release-retention", methods=["POST"])
+@require_organization
+@require_permission("vendors.post")
+def release_bill_retention(vendor_bill_id):
+    """Pay over the part of a supplier's bill we were holding back.
+
+    Retention Payable down, Trade Creditors up: it becomes an ordinary debt that
+    a payment can settle, and the vendor's balance goes back to the full bill.
+    """
+    from core import retention as retention_rules
+
+    org_id = current_organization_id()
+    conn = get_conn()
+    cursor = conn.cursor()
+    try:
+        result = retention_rules.release_supplier_retention(
+            cursor, org_id, vendor_bill_id, user_id=current_user_id())
+        conn.commit()
+    except ValueError as error:
+        conn.rollback()
+        cursor.close()
+        conn.close()
+        flash(str(error), "warning")
+        return redirect(url_for("vendors.vendor_bill_detail", vendor_bill_id=vendor_bill_id))
+    cursor.close()
+    conn.close()
+    flash(f"Retention of {result['amount']:,.2f} released to {result['vendor_name']}. It is now an "
+          f"ordinary payable and can be paid like the rest of the bill.", "success")
+    return redirect(url_for("vendors.vendor_bill_detail", vendor_bill_id=vendor_bill_id))
 
 
 @bp.route("/bills/<int:vendor_bill_id>/post", methods=["POST"])
@@ -1638,6 +1712,22 @@ def new_vendor_payment():
             if bill_id and (amount or "").strip():
                 wanted.append((bill_id, amount))
 
+        # An advance is money set aside for nothing in particular yet; a match
+        # would make it an ordinary payment, so the two are refused together.
+        is_advance = "is_advance" in request.form
+        if is_advance and wanted:
+            conn.rollback()
+            cursor.close()
+            conn.close()
+            return render_template(
+                "vendors/new_vendor_payment.html",
+                vendors=_get_vendors(org_id), accounts=_get_bank_accounts(org_id),
+                tax_rates=get_active_tax_rates(org_id),
+                error='An advance is not matched to anything yet. Untick "This is an advance" '
+                      'to settle bills with it, or clear the matches to keep it as an advance.',
+                today=date.today().isoformat(),
+            )
+
         try:
             # The plan is checked as it is saved, by the same rules posting
             # uses, so a draft can never carry a match that posting would refuse.
@@ -1658,8 +1748,9 @@ def new_vendor_payment():
                     (organization_id, vendor_id, amount, payment_date, voucher_number, memo,
                      paid_from_account_id, payment_method, cheque_number, cheque_date,
                      lc_reference, vendor_bank_account, has_wht, wht_rate, wht_amount,
-                     status, journal_header_id, draft_allocations)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'Draft', %s, %s)
+                     status, journal_header_id, draft_allocations, is_advance)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'Draft', %s, %s,
+                        %s)
                 RETURNING vendor_payment_id
             """, (
                 org_id, vendor_id, base_amount, request.form["payment_date"], voucher_number,
@@ -1667,7 +1758,7 @@ def new_vendor_payment():
                 payment_method, cheque_number, cheque_date,
                 request.form.get("lc_reference", "").strip() or None,
                 request.form.get("vendor_bank_account", "").strip() or None,
-                has_wht, wht_rate, wht_amount, jh_id, pack_plan(wanted),
+                has_wht, wht_rate, wht_amount, jh_id, pack_plan(wanted), is_advance,
             ))
             payment_id = cursor.fetchone()[0]
             cursor.execute("UPDATE journal_headers SET source_id = %s "
@@ -2375,7 +2466,12 @@ def vendor_aging():
         ORDER BY total_due DESC
     """, (org_id,))
     aging_data = cursor.fetchall()
+    # The advance is in our favour, not something we owe: it gets its own
+    # column and never joins the "still owed" figure.
+    from core import advances as advance_rules
+    advance_by_vendor = advance_rules.by_vendor(cursor, org_id)
     cursor.close()
     conn.close()
 
-    return render_template("vendors/vendor_aging.html", aging_data=aging_data)
+    return render_template("vendors/vendor_aging.html", aging_data=aging_data,
+                           advance_by_vendor=advance_by_vendor)

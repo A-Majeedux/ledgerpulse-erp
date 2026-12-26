@@ -1062,6 +1062,11 @@ def customer_totals(cursor, organization_id, customer_id):
     """, (organization_id, customer_id))
     applied = cursor.fetchone()[0]
 
+    # Money that has come in and matched nothing yet is what the customer can
+    # still draw on (Round 25, WP5) - an advance, in his favour.
+    from core import advances as advance_rules
+    available = advance_rules.advance_available(cursor, organization_id, customer_id=customer_id)
+
     invoiced = money_round(invoiced or 0)
     received = money_round(received or 0)
     applied = money_round(applied or 0)
@@ -1075,9 +1080,13 @@ def customer_totals(cursor, organization_id, customer_id):
         "net": money_round(invoiced - received),
         "invoices": invoice_count or 0,
         "posted_invoices": posted_count or 0,
+        "advance": money_round(available["total"]),
+        "advance_flagged": money_round(available["flagged"]),
+        "advances": available["rows"],
     }
     # the same figures ready to be written on the card
-    for key in ("sales", "invoiced", "received", "applied", "due", "unapplied", "net"):
+    for key in ("sales", "invoiced", "received", "applied", "due", "unapplied", "net",
+                "advance", "advance_flagged"):
         totals[key + "_text"] = format_amount(totals[key])
 
     # What the customer buys FROM US is above; what we buy from him is here,
@@ -1204,11 +1213,26 @@ def invoice_paid(cursor, sales_invoice_id):
     return money_round(cursor.fetchone()[0] or 0)
 
 
+def invoice_retention_held(cursor, sales_invoice_id):
+    """The part of an invoice the customer is holding back - not collectable yet."""
+    cursor.execute("SELECT COALESCE(retention_held, 0) FROM sales_invoices "
+                   "WHERE sales_invoice_id = %s", (sales_invoice_id,))
+    row = cursor.fetchone()
+    return money_round(row[0] or 0) if row else money_round(0)
+
+
 def refresh_invoice_balance(cursor, sales_invoice_id):
-    """Rewrite the invoice's paid and still-due figures from its allocations."""
+    """Rewrite the invoice's paid and still-due figures from its allocations.
+
+    Still due is the total, less whatever the customer is holding back as
+    retention, less what the receipts have knocked off. Retention is therefore
+    invisible to the ageing and to the "receipts" picker until it is released -
+    which is the whole point of holding it.
+    """
     total = invoice_total(cursor, sales_invoice_id)
     paid = invoice_paid(cursor, sales_invoice_id)
-    due = money_round(total - paid)
+    held = invoice_retention_held(cursor, sales_invoice_id)
+    due = money_round(total - held - paid)
     cursor.execute(
         "UPDATE sales_invoices SET paid_amount = %s, amount_due = %s WHERE sales_invoice_id = %s",
         (paid, due, sales_invoice_id))
@@ -1226,20 +1250,21 @@ def open_invoices(cursor, organization_id, customer_id):
         SELECT invoice.sales_invoice_id, invoice.invoice_no, invoice.invoice_date,
                invoice.due_date, invoice.status,
                COALESCE(SUM(line.total), 0) AS total,
-               COALESCE(invoice.paid_amount, 0) AS paid
+               COALESCE(invoice.paid_amount, 0) AS paid,
+               COALESCE(invoice.retention_held, 0) AS held
         FROM sales_invoices invoice
         LEFT JOIN sales_invoice_lines line ON line.sales_invoice_id = invoice.sales_invoice_id
         WHERE invoice.organization_id = %s AND invoice.customer_id = %s
           AND invoice.status = 'Posted'
         GROUP BY invoice.sales_invoice_id, invoice.invoice_no, invoice.invoice_date,
-                 invoice.due_date, invoice.status, invoice.paid_amount
+                 invoice.due_date, invoice.status, invoice.paid_amount, invoice.retention_held
         ORDER BY COALESCE(invoice.due_date, invoice.invoice_date), invoice.sales_invoice_id
     """, (organization_id, customer_id))
     rows = []
-    for invoice_id, invoice_no, invoice_date, due_date, status, total, paid in cursor.fetchall():
+    for invoice_id, invoice_no, invoice_date, due_date, status, total, paid, held in cursor.fetchall():
         total = money_round(total or 0)
         paid = money_round(paid or 0)
-        remaining = money_round(total - paid)
+        remaining = money_round(total - money_round(held or 0) - paid)
         if remaining <= 0:
             continue
         rows.append({
@@ -1392,7 +1417,17 @@ def apply_receipt_to_invoices(cursor, organization_id, customer_receipt_id, cust
     Every line is checked before anything is written, so a receipt is either
     applied completely or not at all - see check_allocations().
     """
-    cleaned = check_allocations(cursor, organization_id, customer_id, receipt_amount, wanted)
+    # What this receipt can still settle is what is left of it - money already
+    # matched to another invoice has been spent, and must not be offered again
+    # (Round 25, WP5: an advance settles a later invoice once, not twice).
+    cursor.execute("SELECT COALESCE(SUM(allocated_amount), 0) FROM customer_receipt_allocations "
+                   "WHERE customer_receipt_id = %s", (customer_receipt_id,))
+    already_matched = to_decimal(cursor.fetchone()[0] or 0)
+    available = money_round(to_decimal(receipt_amount or 0) - already_matched)
+    if available <= 0:
+        raise ValueError("This receipt has no money left unapplied, so there is nothing to match.")
+
+    cleaned = check_allocations(cursor, organization_id, customer_id, available, wanted)
     if not cleaned:
         return []
 
@@ -1432,18 +1467,19 @@ def customer_open_invoices(cursor, organization_id, customer_id, as_of=None):
         SELECT invoice.sales_invoice_id, invoice.invoice_no, invoice.invoice_date,
                invoice.due_date, invoice.status,
                COALESCE(SUM(line.total), 0) AS total,
-               COALESCE(invoice.paid_amount, 0) AS paid
+               COALESCE(invoice.paid_amount, 0) AS paid,
+               COALESCE(invoice.retention_held, 0) AS held
         FROM sales_invoices invoice
         LEFT JOIN sales_invoice_lines line ON line.sales_invoice_id = invoice.sales_invoice_id
         WHERE invoice.organization_id = %s AND invoice.customer_id = %s AND invoice.status = 'Posted'
         GROUP BY invoice.sales_invoice_id, invoice.invoice_no, invoice.invoice_date,
-                 invoice.due_date, invoice.status, invoice.paid_amount
+                 invoice.due_date, invoice.status, invoice.paid_amount, invoice.retention_held
         ORDER BY COALESCE(invoice.due_date, invoice.invoice_date), invoice.sales_invoice_id
     """, (organization_id, customer_id))
 
     rows = []
-    for invoice_id, invoice_no, invoice_date, due_date, status, total, paid in cursor.fetchall():
-        remaining = money_round(money_round(total or 0) - money_round(paid or 0))
+    for invoice_id, invoice_no, invoice_date, due_date, status, total, paid, held in cursor.fetchall():
+        remaining = money_round(money_round(total or 0) - money_round(held or 0) - money_round(paid or 0))
         if remaining <= 0:
             continue
         start = due_date or invoice_date
@@ -1499,19 +1535,31 @@ def customer_ageing(cursor, organization_id, as_of=None):
                invoice.sales_invoice_id, invoice.invoice_no, invoice.invoice_date,
                invoice.due_date,
                COALESCE(SUM(line.total), 0) AS total,
-               COALESCE(invoice.paid_amount, 0) AS paid
+               COALESCE(invoice.paid_amount, 0) AS paid,
+               COALESCE(invoice.retention_held, 0) AS held
         FROM customers customer
         JOIN sales_invoices invoice ON invoice.customer_id = customer.customer_id
         LEFT JOIN sales_invoice_lines line ON line.sales_invoice_id = invoice.sales_invoice_id
         WHERE customer.organization_id = %s AND invoice.status = 'Posted'
         GROUP BY customer.customer_id, customer.name, invoice.sales_invoice_id,
-                 invoice.invoice_no, invoice.invoice_date, invoice.due_date, invoice.paid_amount
+                 invoice.invoice_no, invoice.invoice_date, invoice.due_date, invoice.paid_amount,
+                 invoice.retention_held
         ORDER BY customer.name
     """, (organization_id,))
 
+    # Read the ageing rows before asking the cursor anything else: the advances
+    # query would otherwise replace the result set this loop is walking.
+    aged_invoices = cursor.fetchall()
+
+    from core import advances as advance_rules
+    advance_by_customer = advance_rules.by_customer(cursor, organization_id)
+
     customers = {}
-    for customer_id, name, invoice_id, invoice_no, invoice_date, due_date, total, paid in cursor.fetchall():
-        remaining = money_round(money_round(total or 0) - money_round(paid or 0))
+    for (customer_id, name, invoice_id, invoice_no, invoice_date, due_date, total, paid,
+         held) in aged_invoices:
+        # Retention is not overdue debt: it is not due at all until it is released.
+        remaining = money_round(money_round(total or 0) - money_round(held or 0)
+                                - money_round(paid or 0))
         if remaining <= 0:
             continue
         start = due_date or invoice_date
@@ -1528,6 +1576,7 @@ def customer_ageing(cursor, organization_id, as_of=None):
         })
         entry["buckets"][bucket] += remaining
         entry["total"] += remaining
+        entry["advance"] = money_round(advance_by_customer.get(customer_id, 0))
         entry["invoices"].append({
             "invoice_id": invoice_id,
             "invoice_no": invoice_no,
@@ -1539,8 +1588,26 @@ def customer_ageing(cursor, organization_id, as_of=None):
             "bucket": bucket,
         })
 
+    # A customer holding an advance but owing nothing still has a balance worth
+    # showing - it sits in its own column, never in an overdue bucket.
+    for customer_id, available in advance_by_customer.items():
+        if customer_id not in customers and available > 0:
+            cursor.execute("SELECT name FROM customers WHERE customer_id = %s", (customer_id,))
+            found = cursor.fetchone()
+            if not found:
+                continue
+            customers[customer_id] = {
+                "customer_id": customer_id, "name": found[0],
+                "buckets": {"0-30": Decimal("0"), "31-60": Decimal("0"),
+                            "61-90": Decimal("0"), "older": Decimal("0")},
+                "total": Decimal("0"), "invoices": [],
+                "advance": money_round(available),
+            }
+
     rows = []
     for entry in customers.values():
+        entry.setdefault("advance", Decimal("0"))
+        entry["advance_text"] = format_amount(entry["advance"])
         entry["total"] = money_round(entry["total"])
         entry["total_text"] = format_amount(entry["total"])
         for key in entry["buckets"]:
@@ -1551,6 +1618,7 @@ def customer_ageing(cursor, organization_id, as_of=None):
     totals = {key: money_round(sum((row["buckets"][key] for row in rows), Decimal("0")))
               for key, _, _, _ in AGEING_BUCKETS}
     totals["total"] = money_round(sum((row["total"] for row in rows), Decimal("0")))
+    totals["advance"] = money_round(sum((row["advance"] for row in rows), Decimal("0")))
     return rows, totals
 
 
@@ -1876,9 +1944,17 @@ def account_statement(cursor, organization_id, customer_id, start_date=None, end
                 as_of = row["date"]
     open_rows = customer_open_invoices(cursor, organization_id, customer_id, as_of=as_of)
     buckets = bucket_totals(open_rows)
+    # An advance is in his favour and is not overdue anything: it gets its own
+    # line on the statement, under the ageing, never a bucket.
+    from core import advances as advance_rules
+    advances = advance_rules.customer_advances(cursor, organization_id, customer_id=customer_id)
 
     return {
         "customer": customer,
+        "advances": advances,
+        "advance_total": money_round(sum((row["available"] for row in advances), Decimal("0"))),
+        "advance_total_text": format_amount(
+            money_round(sum((row["available"] for row in advances), Decimal("0")))),
         "rows": ledger["rows"],
         "opening": ledger["opening"],
         "opening_text": ledger["opening_text"],

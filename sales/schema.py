@@ -280,6 +280,18 @@ def ensure_schema(cursor):
     # list can show what is left without adding up every allocation.
     cursor.execute("ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS amount_due NUMERIC(15, 2)")
     cursor.execute("ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS paid_amount NUMERIC(15, 2) DEFAULT 0")
+
+    # Retention (Round 25, WP5): a customer holding part of an invoice until they
+    # accept the goods. `retention_amount` is what the percentage comes to on the
+    # document's total; `retention_held` is what is *still* held - it is what the
+    # release puts back, and the only figure the due/ageing figures subtract.
+    cursor.execute("ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS retention_percent NUMERIC(6, 3) DEFAULT 0")
+    cursor.execute("ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS retention_amount NUMERIC(15, 2) DEFAULT 0")
+    cursor.execute("ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS retention_held NUMERIC(15, 2) DEFAULT 0")
+    cursor.execute("ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS retention_released_at TIMESTAMP")
+    cursor.execute("ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS retention_released_by INTEGER")
+    cursor.execute("ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS retention_release_header_id INTEGER "
+                   "REFERENCES journal_headers(journal_header_id)")
     # Two invoices of one company can never carry the same number. Invoices
     # made before numbering existed have none yet, and many "none"s are fine.
     cursor.execute("""

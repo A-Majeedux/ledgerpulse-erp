@@ -61,6 +61,15 @@
                value="{{ draft_header.payment_terms if draft_header else '' }}">
       </div>
       <div class="lp-form-group">
+        <label class="form-label">Retention %</label>
+        <input type="text" name="retention_percent" inputmode="decimal" placeholder="0 - leave empty for none"
+               class="form-control"
+               value="{{ form.get('retention_percent', '') if form else (draft_header.retention_percent if draft_header else '') }}">
+        <div style="font-size:11.5px; color:var(--lp-text-muted); margin-top:4px;">
+          Held back until the customer accepts. It does not reduce the invoice or its tax - only what is due now.
+        </div>
+      </div>
+      <div class="lp-form-group">
         <label class="form-label">Delivery Date</label>
         <input type="date" name="delivery_date" class="form-control"
                value="{{ draft_header.delivery_date if draft_header else '' }}">

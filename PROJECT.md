@@ -1833,3 +1833,64 @@ build and 2,780 a bag, the shelf allowing 11 builds; planning MO-00001 moved
 nothing; posting took Urea 1,007 → 947 and DAP 440 → 400, brought 100 bags in,
 left the stock account at exactly the figure it had before, and the new product
 appeared under *Running low* at its reorder level.
+
+## 46. Retention, and money that arrives before the invoice (Round 25, WP5)
+
+Two ideas that look alike and are not: money that has been **earned but is
+deliberately held back**, and money that has **arrived before there is anything
+to match it to**.
+
+**Retention is not a discount.** A customer keeping 10% of a 120,000 invoice has
+still bought 120,000 and still owes the tax on 120,000; only the *cash* is split.
+So posting writes:
+
+    Dr  Trade Receivables      108,000    (collectable now)
+    Dr  Retention Receivable    12,000    (held until they accept)
+        Cr  Sales Revenue                120,000
+        Cr  Output Sales Tax             (on the full 120,000)
+
+and the supplier's side is the mirror through **Retention Payable (2150)**: we
+credit him 108,000 and keep 12,000 until the goods are accepted. `core/retention.py`
+holds the rules; both accounts are opened on first use, because stopping a bill
+to ask for an account number would be a worse answer than opening it.
+
+**What the document says.** The invoice carries `retention_percent`,
+`retention_amount` (what the document held) and `retention_held` (what is still
+held - the only figure due and ageing subtract). Its **total never changes**;
+only the split between "due now" and "held" moves. The vendor bill stores the
+same four figures and keeps its `amount_due` net of what is held, so paying,
+ageing and the ledger all agree. A draft invoice can still change its
+percentage; a corrected bill keeps the percentage it was agreed at.
+
+**Release is a separate event, with a person on it.** "Release retention" sits on
+the invoice and on the bill, gated on `sales.post` / `vendors.post`, and writes
+its own dated entry (Dr Trade Receivables / Cr Retention Receivable, and the
+mirror on the purchase side) while stamping `retention_released_at`,
+`retention_released_by` and `retention_release_header_id`. It cannot be done
+twice, cannot be done on a draft, and a reader is offered no button and gets 403
+on the route. After the release the balance returns to the full 120,000 and the
+money ages like any other debt - which is the point of holding it.
+
+**Advances.** A receipt or a vendor payment can be ticked **This is an advance**:
+money that posts exactly like any other (Dr Bank / Cr Receivables) but matched to
+nothing yet. An advance may not carry a match in the same breath - the screen
+says which of the two it is instead of half-saving it. `core/advances.py` says
+what is still available (amount less what the matches have taken), so the customer
+card shows **Advance available**, the vendor card shows the same in his favour,
+the ageing reports give advances **their own column** (never a bucket, never
+overdue), and the statement gives them their own line. The invoice's *Match a
+receipt* picker offers advances **first** and names them.
+
+**Once, never twice.** Matching an advance to a later invoice now reads what is
+*left* of it (`amount - already matched`) rather than its original amount, and the
+same for a payment against bills. Before this, a 50,000 receipt could be matched
+to two 50,000 invoices, because each check compared the match against the whole
+receipt. A test does exactly that and fails on the second attempt in words.
+
+Screens: retention on both document pages (totals, rail and a Release button),
+the percentage box on both new-document forms; advances on both payment forms,
+both party cards, both ageing reports and the customer statement.
+
+Suite: **525 passed** (107 subtests), 32 new. A fresh database built from nothing
+carries all six retention columns on each side and `is_advance` on receipts and
+payments.

@@ -90,7 +90,8 @@
           <th class="amount">{{ label }}</th>
           {% endfor %}
           <th class="amount">Total due ({{ active_currency }})</th>
-          <th style="width: 18%;">Share</th>
+          <th class="amount" title="Money received and not yet matched to an invoice - not overdue">Advance</th>
+          <th style="width: 15%;">Share</th>
         </tr>
       </thead>
       <tbody>
@@ -111,6 +112,9 @@
           </td>
           {% endfor %}
           <td class="amount" style="font-weight:700;">{{ "{:,.2f}".format(row.total) }}</td>
+          <td class="amount" style="color: {{ 'var(--lp-green-text)' if row.advance else 'var(--lp-text-muted)' }};">
+            {{ "{:,.2f}".format(row.advance or 0) }}
+          </td>
           <td>
             <div style="height: 8px; border-radius: 999px; background: #F2F7F9; overflow: hidden;">
               <div style="height: 100%; width: {{ ((row.total / ageing_totals.total) * 100) if ageing_totals.total else 0 }}%;
@@ -120,7 +124,7 @@
         </tr>
         {% else %}
         <tr>
-          <td colspan="7">
+          <td colspan="8">
             <div class="lp-empty-state" style="padding: 24px; text-align:center;">
               Nothing is owed by any customer — every posted invoice is settled.
             </div>
@@ -136,6 +140,7 @@
           <td class="amount">{{ "{:,.2f}".format(ageing_totals[key]) }}</td>
           {% endfor %}
           <td class="amount">{{ "{:,.2f}".format(ageing_totals.total) }}</td>
+          <td class="amount">{{ "{:,.2f}".format(ageing_totals.advance or 0) }}</td>
           <td></td>
         </tr>
       </tfoot>

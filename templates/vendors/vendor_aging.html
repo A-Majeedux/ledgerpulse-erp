@@ -80,7 +80,8 @@
         <tr>
           <th>Vendor</th>
           <th class="amount">Total due ({{ active_currency }})</th>
-          <th style="width: 34%;">Share</th>
+          <th class="amount" title="Paid to the vendor and not yet matched to a bill - not owed by us">Advance</th>
+          <th style="width: 28%;">Share</th>
         </tr>
       </thead>
       <tbody>
@@ -92,6 +93,9 @@
             </a>
           </td>
           <td class="amount">{{ "{:,.2f}".format(row[2]) }}</td>
+          <td class="amount" style="color: var(--lp-green-text);">
+            {{ "{:,.2f}".format(advance_by_vendor.get(row[0], 0)) }}
+          </td>
           <td>
             <div style="height: 8px; border-radius: 999px; background: #F2F7F9; overflow: hidden;">
               <div style="height: 100%; width: {{ ((row[2] / total_due) * 100) if total_due else 0 }}%;
@@ -100,7 +104,7 @@
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="3"><div class="lp-empty-state" style="padding: 24px; text-align:center;">No outstanding vendor payables — every bill is settled.</div></td></tr>
+        <tr><td colspan="4"><div class="lp-empty-state" style="padding: 24px; text-align:center;">No outstanding vendor payables — every bill is settled.</div></td></tr>
         {% endfor %}
       </tbody>
       {% if aging_data %}
@@ -108,6 +112,7 @@
         <tr style="font-weight: 700;">
           <td>Total</td>
           <td class="amount">{{ "{:,.2f}".format(total_due) }}</td>
+          <td class="amount">{{ "{:,.2f}".format(advance_by_vendor.values()|sum) }}</td>
           <td></td>
         </tr>
       </tfoot>

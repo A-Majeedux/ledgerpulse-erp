@@ -407,13 +407,39 @@ def replace_invoice(cursor, organization_id, sales_invoice_id, header, raw_lines
     receivable = account_by_code("1100")
     output_tax = account_by_code("2200")
 
+    # Retention held by the customer is not collectable, so it does not sit in
+    # Trade Receivables - it gets its own line until it is released.
+    from core import retention as retention_rules
+    cursor.execute("SELECT COALESCE(retention_percent, 0), retention_amount, retention_held "
+                   "FROM sales_invoices WHERE sales_invoice_id = %s", (sales_invoice_id,))
+    stored_percent, _old_amount, held = cursor.fetchone()
+    # A draft may still change the percentage it was agreed at - anything else
+    # would leave the corrected invoice split by a figure nobody can see.
+    if header.get("retention_percent") is not None:
+        percent = retention_rules.read_percent(header["retention_percent"])
+    else:
+        percent = stored_percent or 0
+    amount = retention_rules.amount_for(grand_total, percent)
+    cursor.execute("UPDATE sales_invoices SET retention_percent = %s, retention_amount = %s, "
+                   "retention_held = %s WHERE sales_invoice_id = %s",
+                   (percent, amount, amount, sales_invoice_id))
+    collectable = money_round(grand_total - amount)
+
     entry_lines = [{
         "account_id": receivable,
         "partner_name": customer_name,
         "label": f"Customer Invoice {invoice_no} - {customer_name}",
-        "debit": grand_total,
+        "debit": collectable,
         "credit": 0,
     }]
+    if amount > 0:
+        entry_lines.append({
+            "account_id": retention_rules.retention_receivable_id(cursor, organization_id),
+            "partner_name": customer_name,
+            "label": f"Retention {to_decimal(percent):g}% held - Invoice {invoice_no}",
+            "debit": amount,
+            "credit": 0,
+        })
     for account_id, revenue in net_by_account.items():
         if revenue > 0:
             entry_lines.append({"account_id": account_id, "partner_name": customer_name,

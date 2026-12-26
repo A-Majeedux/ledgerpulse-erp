@@ -61,6 +61,14 @@
         <input type="text" name="payment_terms" placeholder="e.g. 30 days" class="form-control" value="{{ draft_header.payment_terms if draft_header else '' }}">
       </div>
       <div class="lp-form-group">
+        <label class="form-label">Retention %</label>
+        <input type="text" name="retention_percent" inputmode="decimal" placeholder="0 - leave empty for none"
+               class="form-control" value="{{ retention_percent if retention_percent is defined else '' }}">
+        <div style="font-size:11.5px; color:var(--lp-text-muted); margin-top:4px;">
+          Kept back until we accept the goods. It does not change the bill or its tax - only what we owe the supplier now.
+        </div>
+      </div>
+      <div class="lp-form-group">
         <label class="form-label">Vendor's Bill Reference</label>
         <input type="text" name="payment_reference" maxlength="100" placeholder="the number on the supplier's paper"
                class="form-control" value="{{ draft_header.payment_reference if draft_header else '' }}">

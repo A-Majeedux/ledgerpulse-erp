@@ -50,6 +50,13 @@ ACTIONS = {
          "url": "/sales/invoices/{id}/edit", "post": False, "permission": "sales.create",
          "draft_only": True,
          "blocked_note": "A posted invoice is corrected by resetting it to a draft first."},
+        {"key": "release_retention", "label": "Release retention", "icon": "i-check",
+         "url": "/sales/invoices/{id}/release-retention", "post": True, "permission": "sales.post",
+         "posted_only": True, "blocked_by": "no_retention_held",
+         "blocked_note": "There is no retention being held on this invoice.",
+         "draft_blocked_note": "Only a posted invoice has retention to release.",
+         "confirm": "Release the retention on this invoice? It moves back into what the customer "
+                    "owes, and from then on it ages like any other debt."},
         {"key": "reset", "label": "Reset to draft (to correct it)", "icon": "i-arrow-up",
          "url": "/sales/invoices/{id}/reset-to-draft", "post": True, "permission": "sales.post",
          "posted_only": True,
@@ -122,6 +129,14 @@ ACTIONS = {
          "url": "/vendors/bills/{id}/edit", "post": False, "permission": "vendors.create",
          "draft_only": True,
          "blocked_note": "A posted bill is corrected by resetting it to a draft first."},
+        {"key": "release_retention", "label": "Release retention", "icon": "i-check",
+         "url": "/vendors/bills/{id}/release-retention", "post": True,
+         "permission": "vendors.post", "posted_only": True,
+         "blocked_by": "no_retention_held",
+         "blocked_note": "There is no retention being held on this bill.",
+         "draft_blocked_note": "Only a posted bill has retention to release.",
+         "confirm": "Release the retention on this bill? What we kept back becomes an ordinary "
+                    "payable to the supplier."},
         {"key": "reset", "label": "Reset to draft (to correct it)", "icon": "i-arrow-up",
          "url": "/vendors/bills/{id}/reset-to-draft", "post": True, "permission": "vendors.post",
          "posted_only": True,
@@ -235,7 +250,10 @@ def build_menu(kind, document_id, status=None, user_id=None, organization_id=Non
             item["note"] = action.get("blocked_note") or "Only a draft can be changed this way."
         if action.get("posted_only") and (status or "").lower() == "draft":
             item["allowed"] = False
-            item["note"] = action.get("blocked_note") or "Only a posted document can be reset."
+            # An action can be blocked for two different reasons (a draft, or
+            # nothing to release); `draft_blocked_note` says which one this is.
+            item["note"] = (action.get("draft_blocked_note") or action.get("blocked_note")
+                            or "Only a posted document can be reset.")
         if action.get("blocked_by") and extra.get(action["blocked_by"]):
             item["allowed"] = False
             item["note"] = action.get("blocked_note") or "This cannot be deleted."
